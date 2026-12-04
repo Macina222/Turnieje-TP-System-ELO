@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 """
-Unified configuration module for ELO ranking backends.
-
-Both the XLSX backend (new_ranking_service.py) and SQLite backend
-(sqlite_ranking_service.py) should use this module to load config.
+Configuration module for the ELO ranking (loads config.txt).
 """
 
 from __future__ import annotations

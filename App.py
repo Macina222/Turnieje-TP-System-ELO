@@ -3,11 +3,9 @@ Punkt wejścia aplikacji rankingu ELO — centralne centrum sterowania.
 
 Ten moduł spina warstwę użytkownika z backendem obliczeniowym i udostępnia
 wszystkie funkcje aplikacji z jednego miejsca:
-1. Ranking ELO (backend XLSX lub SQLite)
-2. Import oficjalnych danych do bazy SQLite + migracje schematu
-3. Eksport historii zmian punktów (CSV) dla obu backendów
-4. Rysowanie wykresów historii ELO par (dla obu backendów)
-5. Zarządzanie migracjami bazy SQLite
+1. Ranking ELO
+2. Eksport historii zmian punktów (CSV)
+3. Rysowanie wykresów historii ELO par
 
 Uruchamiaj z GUI (domyślnie) lub CLI (--cli / argumenty obliczeń).
 """
@@ -15,13 +13,7 @@ Uruchamiaj z GUI (domyślnie) lub CLI (--cli / argumenty obliczeń).
 from __future__ import annotations
 
 import argparse
-import sys
 from pathlib import Path
-
-# Add SQL/ to path so its modules can be imported
-_SQL_DIR = Path(__file__).resolve().parent / "SQL"
-if str(_SQL_DIR) not in sys.path:
-    sys.path.insert(0, str(_SQL_DIR))
 
 from new_ranking_service import (
     build_default_new_output_filename,
@@ -234,22 +226,11 @@ def build_argument_parser() -> argparse.ArgumentParser:
     """Buduje parser argumentów współdzielony przez GUI i tryb terminalowy."""
 
     parser = argparse.ArgumentParser(
-        description="Kalkulator rankingu ELO dla data_new.xlsx (XLSX backend) lub SQLite."
-    )
-    # Backend & data source
-    parser.add_argument(
-        "--backend",
-        choices=["xlsx", "sqlite"],
-        default="xlsx",
-        help="Backend danych: xlsx (domyślnie) lub sqlite.",
+        description="Kalkulator rankingu ELO dla data_new.xlsx."
     )
     parser.add_argument(
         "--input-excel",
         help="Ścieżka pliku xlsx. Domyślnie: data_new.xlsx.",
-    )
-    parser.add_argument(
-        "--db",
-        help="Ścieżka do bazy SQLite (wymagane dla --backend sqlite).",
     )
     # Ranking filters
     parser.add_argument(
@@ -279,53 +260,6 @@ def build_argument_parser() -> argparse.ArgumentParser:
         "--all-categories",
         action="store_true",
         help="Wygeneruj raporty dla wszystkich kategorii dostępnych w latach.",
-    )
-    parser.add_argument(
-        "--list-categories",
-        action="store_true",
-        help="Wypisz dostępne kategorie dla wybranych lat i wyjdź (tylko SQLite).",
-    )
-    parser.add_argument(
-        "--list-classes",
-        action="store_true",
-        help="Wypisz dostępne klasy dla wybranej kategorii/lat i wyjdź (tylko SQLite).",
-    )
-    parser.add_argument(
-        "--list-years",
-        action="store_true",
-        help="Wypisz dostępne lata w bazie i wyjdź (tylko SQLite).",
-    )
-    # Import SQL
-    parser.add_argument(
-        "--import-sql",
-        nargs=2,
-        metavar=("XLSX", "SQLITE"),
-        help="Importuj oficjalne dane XLSX do bazy SQLite: --import-sql <plik.xlsx> <baza.db>.",
-    )
-    parser.add_argument(
-        "--import-sheet",
-        help="Nazwa arkusza przy imporcie (opcjonalne).",
-    )
-    parser.add_argument(
-        "--replace-db",
-        action="store_true",
-        help="Usuń istniejącą bazę przed importem.",
-    )
-    # Migrations
-    parser.add_argument(
-        "--migrate",
-        metavar="DB",
-        help="Uruchom migracje bazy SQLite: --migrate <baza.db>.",
-    )
-    parser.add_argument(
-        "--migrate-target",
-        type=int,
-        help="Docelowa wersja migracji (domyślnie: najnowsza).",
-    )
-    parser.add_argument(
-        "--migrate-status",
-        action="store_true",
-        help="Pokaż status migracji bazy zamiast ich uruchamiać.",
     )
     # Export progress CSV
     parser.add_argument(
@@ -427,93 +361,10 @@ def main() -> None:
     parser = build_argument_parser()
     args = parser.parse_args()
 
-    # --- CLI: import SQL ---
-    if args.import_sql:
-        from app_cli import run_import_sql
-        xlsx_arg, db_arg = args.import_sql
-        return run_import_sql(
-            Path(xlsx_arg), Path(db_arg),
-            sheet=args.import_sheet, replace=args.replace_db,
-        )
-
-    # --- CLI: migrations ---
-    if args.migrate:
-        from app_cli import run_migrate
-        return run_migrate(
-            Path(args.migrate),
-            target=args.migrate_target,
-            status_only=args.migrate_status,
-        )
-
     # --- CLI: export progress ---
     if args.export_progress:
         from app_cli import run_export_progress
         return run_export_progress(args, project_dir)
-
-    # --- CLI: list categories (SQLite only) ---
-    if args.list_categories:
-        if not args.db:
-            print("Błąd: --list-categories wymaga --db.", file=sys.stderr)
-            return 1
-        if not args.years:
-            print("Błąd: --list-categories wymaga --years.", file=sys.stderr)
-            return 1
-        try:
-            from sqlite_ranking_service import get_available_categories_sqlite, get_available_years, parse_years_arg
-        except ImportError as exc:
-            print(f"Błąd: Backend SQLite niedostępny: {exc}", file=sys.stderr)
-            return 1
-        db_path = Path(args.db)
-        if not db_path.is_file():
-            print(f"Błąd: Nie znaleziono bazy: {db_path}", file=sys.stderr)
-            return 1
-        years = parse_years_arg(args.years)
-        categories = get_available_categories_sqlite(db_path, years)
-        print("Dostępne kategorie:", ", ".join(categories))
-        return 0
-
-    # --- CLI: list classes (SQLite only) ---
-    if args.list_classes:
-        if not args.db:
-            print("Błąd: --list-classes wymaga --db.", file=sys.stderr)
-            return 1
-        if not args.years:
-            print("Błąd: --list-classes wymaga --years.", file=sys.stderr)
-            return 1
-        if not args.category:
-            print("Błąd: --list-classes wymaga --category.", file=sys.stderr)
-            return 1
-        try:
-            from sqlite_ranking_service import get_available_classes, parse_years_arg
-        except ImportError as exc:
-            print(f"Błąd: Backend SQLite niedostępny: {exc}", file=sys.stderr)
-            return 1
-        db_path = Path(args.db)
-        if not db_path.is_file():
-            print(f"Błąd: Nie znaleziono bazy: {db_path}", file=sys.stderr)
-            return 1
-        years = parse_years_arg(args.years)
-        classes = get_available_classes(db_path, args.category, years)
-        print("Dostępne klasy:", ", ".join(classes))
-        return 0
-
-    # --- CLI: list years (SQLite only) ---
-    if args.list_years:
-        if not args.db:
-            print("Błąd: --list-years wymaga --db.", file=sys.stderr)
-            return 1
-        try:
-            from sqlite_ranking_service import get_available_years
-        except ImportError as exc:
-            print(f"Błąd: Backend SQLite niedostępny: {exc}", file=sys.stderr)
-            return 1
-        db_path = Path(args.db)
-        if not db_path.is_file():
-            print(f"Błąd: Nie znaleziono bazy: {db_path}", file=sys.stderr)
-            return 1
-        years = get_available_years(db_path)
-        print("Dostępne lata:", ", ".join(map(str, years)))
-        return 0
 
     # --- CLI: plot ---
     if args.plot or args.list_pairs:

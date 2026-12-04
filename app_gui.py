@@ -2,18 +2,13 @@
 """
 Interfejs graficzny aplikacji Turnieje TP - System ELO.
 
-Główne okno z 5 zakładkami Notebook:
-1. Ranking      — obliczanie rankingu ELO (backend XLSX lub SQLite)
-2. Import SQL   — import oficjalnych danych XLSX -> baza SQLite
-3. Export CSV   — eksport historii zmian punktów do CSV
-4. Charts       — wykresy ELO par (obydwa backendy)
-5. Migrations   — zarządzanie migracjami schematu bazy SQLite
+Główne okno z 3 zakładkami Notebook:
+1. Ranking      — obliczanie rankingu ELO
+2. Export CSV   — eksport historii zmian punktów do CSV
+3. Charts       — wykresy ELO par
 
 Wszystkie funkcje delegują do istniejących modułów:
-- new_ranking_service.py (backend XLSX)
-- SQL/sqlite_ranking_service.py (backend SQLite)
-- SQL/import_official_ttp_to_sqlite.py (import danych)
-- SQL/migrations.py (migracje)
+- new_ranking_service.py (ranking)
 - new_pair_progress_plot.py (wykresy)
 - new_progress_export.py (eksport CSV)
 """
@@ -32,11 +27,6 @@ _PROJECT_ROOT = Path(__file__).resolve().parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-# Add SQL dir to sys.path for SQLite backend
-_SQL_DIR = _PROJECT_ROOT / "SQL"
-if str(_SQL_DIR) not in sys.path:
-    sys.path.insert(0, str(_SQL_DIR))
-
 from new_ranking_service import (
     build_default_new_output_filename,
     build_new_ranking,
@@ -47,30 +37,6 @@ from new_ranking_service import (
     load_xlsx_data,
     save_new_ranking_report,
 )
-
-# Try to import SQLite backend
-try:
-    from sqlite_ranking_service import (
-        build_ranking_from_sqlite,
-        fetch_events,
-        format_ranking_report,
-        get_available_categories_sqlite,
-        get_available_classes,
-        get_available_years,
-        load_config,
-    )
-    from migrations import (
-        CURRENT_SCHEMA_VERSION,
-        ensure_schema,
-        get_applied_migrations,
-        get_current_version,
-        run_migrations,
-    )
-    from import_official_ttp_to_sqlite import import_xlsx_to_sqlite
-    SQLITE_AVAILABLE = True
-except ImportError as exc:
-    SQLITE_AVAILABLE = False
-    print(f"Ostrzeżenie: Backend SQLite niedostępny: {exc}", file=sys.stderr)
 
 # Check for plotting
 try:
@@ -107,7 +73,6 @@ try:
         build_new_progress_export,
         save_new_progress_csv,
     )
-    from SQL.progress_export_sqlite import write_progress_csv
     EXPORT_AVAILABLE = True
 except ImportError as exc:
     EXPORT_AVAILABLE = False
@@ -233,26 +198,6 @@ class RankingTab(BaseTab):
         self._build_widgets()
 
     def _build_widgets(self) -> None:
-        # Backend selection
-        backend_frame = ttk.LabelFrame(self, text="Backend danych", padding=10)
-        backend_frame.pack(fill=tk.X, padx=10, pady=5)
-
-        self.backend_var = tk.StringVar(value="xlsx")
-        ttk.Radiobutton(
-            backend_frame,
-            text="XLSX (data_new.xlsx)",
-            variable=self.backend_var,
-            value="xlsx",
-            command=self._on_backend_change,
-        ).pack(side=tk.LEFT, padx=10)
-        ttk.Radiobutton(
-            backend_frame,
-            text="SQLite (baza danych)",
-            variable=self.backend_var,
-            value="sqlite",
-            command=self._on_backend_change,
-        ).pack(side=tk.LEFT, padx=10)
-
         # XLSX path
         self.source_frame = ttk.Frame(self)
         self.source_frame.pack(fill=tk.X, padx=10, pady=2)
@@ -268,24 +213,6 @@ class RankingTab(BaseTab):
             command=lambda: self._pick_file(
                 self.xlsx_entry,
                 [("Excel files", "*.xlsx"), ("All files", "*.*")],
-            ),
-        ).pack(side=tk.LEFT, padx=4)
-
-        # SQLite path
-        self.db_frame = ttk.Frame(self)
-        self.db_frame.pack(fill=tk.X, padx=10, pady=2)
-        self.db_entry = self.make_labeled_entry(
-            self.db_frame,
-            "Baza SQLite:",
-            str(self.project_dir / "ttp_official.sqlite") if (self.project_dir / "ttp_official.sqlite").is_file() else str(self.project_dir / "ttp_official.sqlite"),
-            tooltip="Ścieżka do bazy SQLite z zaimportowanymi danymi",
-        )[1]
-        ttk.Button(
-            self.db_frame,
-            text="Przeglądaj...",
-            command=lambda: self._pick_file(
-                self.db_entry,
-                [("SQLite files", "*.sqlite"), ("All files", "*.*")],
             ),
         ).pack(side=tk.LEFT, padx=4)
 
@@ -350,7 +277,6 @@ class RankingTab(BaseTab):
 
         # State
         self.last_result = None
-        self._update_backend_ui()
         self._refresh_discovery()
 
     def _pick_file(self, entry: ttk.Entry, filetypes: list[tuple[str, str]]) -> None:
@@ -359,46 +285,19 @@ class RankingTab(BaseTab):
             entry.delete(0, tk.END)
             entry.insert(0, path)
 
-    def _update_backend_ui(self) -> None:
-        backend = self.backend_var.get()
-        if backend == "xlsx":
-            self.source_frame.pack(fill=tk.X, padx=10, pady=2, after=self.children.get("!labelframe"))
-            self.db_frame.pack_forget()
-        else:
-            self.source_frame.pack_forget()
-            self.db_frame.pack(fill=tk.X, padx=10, pady=2, after=self.children.get("!labelframe"))
-
-    def _on_backend_change(self) -> None:
-        self._update_backend_ui()
-        self._refresh_discovery()
-
     def _select_all_years(self) -> None:
         self.years_var.set("all")
 
     def _refresh_discovery(self) -> None:
-        backend = self.backend_var.get()
         try:
-            if backend == "xlsx":
-                xlsx_path = Path(self.xlsx_entry.get())
-                if not xlsx_path.is_file():
-                    self.show_error(f"Nie znaleziono pliku: {xlsx_path}")
-                    return
-                df = load_xlsx_data(xlsx_path)
-                self.available_years = list_available_years_xlsx(df)
-                self.available_categories = []
-                self.available_classes = []
-            else:
-                if not SQLITE_AVAILABLE:
-                    self.show_error("Backend SQLite niedostępny.")
-                    return
-                db_path = Path(self.db_entry.get())
-                if not db_path.is_file():
-                    self.show_error(f"Nie znaleziono bazy: {db_path}")
-                    return
-                ensure_schema(db_path)
-                self.available_years = get_available_years(db_path)
-                self.available_categories = get_available_categories_sqlite(db_path)
-                self.available_classes = []
+            xlsx_path = Path(self.xlsx_entry.get())
+            if not xlsx_path.is_file():
+                self.show_error(f"Nie znaleziono pliku: {xlsx_path}")
+                return
+            df = load_xlsx_data(xlsx_path)
+            self.available_years = list_available_years_xlsx(df)
+            self.available_categories = []
+            self.available_classes = []
 
             self.status_label.config(
                 text=f"Dostępne lata: {', '.join(map(str, self.available_years))}"
@@ -408,9 +307,6 @@ class RankingTab(BaseTab):
             else:
                 self.years_var.set("all")
 
-            if backend == "sqlite" and self.available_categories:
-                self.category_combo["values"] = self.available_categories
-                self.category_combo.current(0)
 
         except Exception as exc:  # noqa: BLE001
             self.show_error(str(exc))
@@ -432,25 +328,15 @@ class RankingTab(BaseTab):
         return sorted(set(years))
 
     def _on_category_change(self, _event=None) -> None:
-        backend = self.backend_var.get()
         category = self.category_var.get().strip().upper()
         if not category or not self.available_years:
             return
         try:
-            if backend == "xlsx":
-                df = load_xlsx_data(Path(self.xlsx_entry.get()))
-                years = self._parse_years()
-                self.available_classes = list_available_classes_for_category_and_years_xlsx(
-                    df, category, years
-                )
-            else:
-                if not SQLITE_AVAILABLE:
-                    self.show_error("Backend SQLite niedostępny.")
-                    return
-                db_path = Path(self.db_entry.get())
-                ensure_schema(db_path)
-                years = self._parse_years()
-                self.available_classes = get_available_classes(db_path, category, years)
+            df = load_xlsx_data(Path(self.xlsx_entry.get()))
+            years = self._parse_years()
+            self.available_classes = list_available_classes_for_category_and_years_xlsx(
+                df, category, years
+            )
             self.classes_var.set("")
         except Exception as exc:  # noqa: BLE001
             self.show_error(str(exc))
@@ -461,7 +347,6 @@ class RankingTab(BaseTab):
         return list_available_categories_for_years_xlsx(df, years)
 
     def _calculate_ranking(self) -> None:
-        backend = self.backend_var.get()
         years = self._parse_years()
         category = self.category_var.get().strip().upper() or None
         classes_text = self.classes_var.get().strip().lower()
@@ -470,38 +355,17 @@ class RankingTab(BaseTab):
             classes = [c.strip().upper() for c in classes_text.replace(";", ",").split(",") if c.strip()]
 
         try:
-            if backend == "xlsx":
-                if not category:
-                    self.show_error("Wybierz kategorię dla backendu XLSX.")
-                    return
-                result = build_new_ranking(
-                    file_path=Path(self.xlsx_entry.get()),
-                    years=years,
-                    category=category,
-                    classes=classes,
-                )
-                report = format_new_ranking_report(result)
-                self.last_result = result
-            else:
-                if not SQLITE_AVAILABLE:
-                    self.show_error("Backend SQLite niedostępny.")
-                    return
-                if not category:
-                    self.show_error("Wybierz kategorię dla backendu SQLite.")
-                    return
-                db_path = Path(self.db_entry.get())
-                ensure_schema(db_path)
-                result = build_new_ranking(
-                    file_path=None,
-                    backend="sqlite",
-                    db_path=db_path,
-                    years=years,
-                    category=category,
-                    classes=classes,
-                    config_path=self.project_dir / "config.txt",
-                )
-                report = format_new_ranking_report(result)
-                self.last_result = result
+            if not category:
+                self.show_error("Wybierz kategorię.")
+                return
+            result = build_new_ranking(
+                file_path=Path(self.xlsx_entry.get()),
+                years=years,
+                category=category,
+                classes=classes,
+            )
+            report = format_new_ranking_report(result)
+            self.last_result = result
 
             self.result_text.delete("1.0", tk.END)
             self.result_text.insert("1.0", report)
@@ -530,132 +394,8 @@ class RankingTab(BaseTab):
             self.show_error(str(exc))
 
 
-class ImportSQLTab(BaseTab):
-    """Zakładka 2: Import danych XLSX do bazy SQLite."""
-
-    def __init__(self, parent: tk.Widget, project_dir: Path) -> None:
-        super().__init__(parent, project_dir)
-        self._build_widgets()
-
-    def _build_widgets(self) -> None:
-        if not SQLITE_AVAILABLE:
-            ttk.Label(self, text="Backend SQLite niedostępny.").pack(padx=20, pady=20)
-            return
-
-        # XLSX source
-        src_frame = ttk.LabelFrame(self, text="Źródło danych (XLSX)", padding=10)
-        src_frame.pack(fill=tk.X, padx=10, pady=5)
-
-        self.xlsx_entry = self.make_labeled_entry(
-            src_frame,
-            "Plik XLSX:",
-            str(self.project_dir / "_Oficjalne dane.xlsx"),
-            tooltip="Plik z oficjalnymi danymi TTP (np. _Oficjalne dane.xlsx)",
-        )[1]
-        ttk.Button(
-            src_frame,
-            text="Przeglądaj...",
-            command=lambda: self._pick_file(
-                self.xlsx_entry,
-                [("Excel files", "*.xlsx"), ("All files", "*.*")],
-            ),
-        ).pack(side=tk.LEFT, padx=4)
-
-        # Sheet name (optional)
-        self.sheet_entry = self.make_labeled_entry(
-            src_frame,
-            "Arkusz:",
-            "",
-            tooltip="Opcjonalnie: nazwa arkusza (puste = aktywny)",
-        )[1]
-
-        # SQLite target
-        db_frame = ttk.LabelFrame(self, text="Docelowa baza SQLite", padding=10)
-        db_frame.pack(fill=tk.X, padx=10, pady=5)
-
-        self.db_entry = self.make_labeled_entry(
-            db_frame,
-            "Baza SQLite:",
-            str(self.project_dir / "ttp_official.sqlite"),
-            tooltip="Docelowa baza SQLite (zostanie utworzona/migrowana)",
-        )[1]
-        ttk.Button(
-            db_frame,
-            text="Przeglądaj...",
-            command=lambda: self._pick_file(
-                self.db_entry,
-                [("SQLite files", "*.sqlite"), ("All files", "*.*")],
-            ),
-        ).pack(side=tk.LEFT, padx=4)
-
-        # Options
-        opt_frame = ttk.LabelFrame(self, text="Opcje", padding=10)
-        opt_frame.pack(fill=tk.X, padx=10, pady=5)
-
-        self.replace_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            opt_frame,
-            text="Usuń istniejącą bazę przed importem (replace)",
-            variable=self.replace_var,
-        ).pack(side=tk.LEFT, padx=4)
-
-        # Buttons
-        btn_frame = ttk.Frame(self)
-        btn_frame.pack(fill=tk.X, padx=10, pady=10)
-        self.make_button(
-            btn_frame, "Importuj", self._run_import,
-            tooltip="Rozpocznij import danych do bazy",
-        )
-        self.status_label = self.make_status_label(btn_frame)
-
-        # Progress
-        prog_frame = ttk.LabelFrame(self, text="Postęp", padding=10)
-        prog_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
-
-        self.progress_text = tk.Text(prog_frame, wrap=tk.WORD, font=("consolas", 9), height=10)
-        scrollbar = ttk.Scrollbar(prog_frame, command=self.progress_text.yview)
-        self.progress_text.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.progress_text.pack(fill=tk.BOTH, expand=True)
-
-    def _pick_file(self, entry: ttk.Entry, filetypes: list[tuple[str, str]]) -> None:
-        path = filedialog.askopenfilename(filetypes=filetypes)
-        if path:
-            entry.delete(0, tk.END)
-            entry.insert(0, path)
-
-    def _run_import(self) -> None:
-        xlsx_path = Path(self.xlsx_entry.get())
-        db_path = Path(self.db_entry.get())
-        sheet = self.sheet_entry.get().strip() or None
-        replace = self.replace_var.get()
-
-        if not xlsx_path.is_file():
-            self.show_error(f"Nie znaleziono pliku XLSX: {xlsx_path}")
-            return
-
-        self.status_label.config(text="Importowanie...")
-        self.progress_text.delete("1.0", tk.END)
-
-        def import_task() -> None:
-            import_xlsx_to_sqlite(
-                xlsx_path,
-                db_path,
-                sheet_name=sheet,
-                replace=replace,
-            )
-
-        def on_done(_result) -> None:
-            self.progress_text.insert(
-                tk.END, f"Import zakończony: {db_path}\n"
-            )
-            self.status_label.config(text="Import zakończony.")
-
-        self.run_in_thread(import_task, on_done)
-
-
 class ExportCSVTab(BaseTab):
-    """Zakładka 3: Eksport historii zmian punktów do CSV."""
+    """Zakładka 2: Eksport historii zmian punktów do CSV."""
 
     def __init__(self, parent: tk.Widget, project_dir: Path) -> None:
         super().__init__(parent, project_dir)
@@ -668,27 +408,6 @@ class ExportCSVTab(BaseTab):
         self._build_widgets()
 
     def _build_widgets(self) -> None:
-        # Backend selection
-        backend_frame = ttk.LabelFrame(self, text="Backend danych", padding=10)
-        backend_frame.pack(fill=tk.X, padx=10, pady=5)
-
-        self.backend_var = tk.StringVar(value="xlsx")
-        ttk.Radiobutton(
-            backend_frame,
-            text="XLSX (data_new.xlsx)",
-            variable=self.backend_var,
-            value="xlsx",
-            command=self._on_backend_change,
-        ).pack(side=tk.LEFT, padx=10)
-        if SQLITE_AVAILABLE:
-            ttk.Radiobutton(
-                backend_frame,
-                text="SQLite (baza danych)",
-                variable=self.backend_var,
-                value="sqlite",
-                command=self._on_backend_change,
-            ).pack(side=tk.LEFT, padx=10)
-
         # XLSX path
         self.source_frame = ttk.Frame(self)
         self.source_frame.pack(fill=tk.X, padx=10, pady=2)
@@ -703,23 +422,6 @@ class ExportCSVTab(BaseTab):
             command=lambda: self._pick_file(
                 self.xlsx_entry,
                 [("Excel files", "*.xlsx"), ("All files", "*.*")],
-            ),
-        ).pack(side=tk.LEFT, padx=4)
-
-        # SQLite path
-        self.db_frame = ttk.Frame(self)
-        self.db_frame.pack(fill=tk.X, padx=10, pady=2)
-        self.db_entry = self.make_labeled_entry(
-            self.db_frame,
-            "Baza SQLite:",
-            str(self.project_dir / "ttp_official.sqlite"),
-        )[1]
-        ttk.Button(
-            self.db_frame,
-            text="Przeglądaj...",
-            command=lambda: self._pick_file(
-                self.db_entry,
-                [("SQLite files", "*.sqlite"), ("All files", "*.*")],
             ),
         ).pack(side=tk.LEFT, padx=4)
 
@@ -743,7 +445,6 @@ class ExportCSVTab(BaseTab):
         self.category_var = tk.StringVar()
         self.category_combo = ttk.Combobox(cat_row, textvariable=self.category_var, width=20)
         self.category_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.category_combo.bind("<<ComboboxSelected>>", self._on_category_change)
 
         # Classes
         class_row = ttk.Frame(filters_frame)
@@ -799,7 +500,6 @@ class ExportCSVTab(BaseTab):
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.preview_text.pack(fill=tk.BOTH, expand=True)
 
-        self._update_backend_ui()
         self._refresh_discovery()
 
     def _pick_file(self, entry: ttk.Entry, filetypes: list[tuple[str, str]]) -> None:
@@ -818,41 +518,15 @@ class ExportCSVTab(BaseTab):
             self.output_entry.delete(0, tk.END)
             self.output_entry.insert(0, path)
 
-    def _update_backend_ui(self) -> None:
-        backend = self.backend_var.get()
-        if backend == "xlsx":
-            self.source_frame.pack(fill=tk.X, padx=10, pady=2, after=self.children.get("!labelframe"))
-            self.db_frame.pack_forget()
-        else:
-            self.source_frame.pack_forget()
-            self.db_frame.pack(fill=tk.X, padx=10, pady=2, after=self.children.get("!labelframe"))
-
-    def _on_backend_change(self) -> None:
-        self._update_backend_ui()
-        self._refresh_discovery()
-
     def _refresh_discovery(self) -> None:
-        backend = self.backend_var.get()
         try:
-            if backend == "xlsx":
-                xlsx_path = Path(self.xlsx_entry.get())
-                if not xlsx_path.is_file():
-                    self.show_error(f"Nie znaleziono pliku: {xlsx_path}")
-                    return
-                df = load_xlsx_data(xlsx_path)
-                self.available_years = list_available_years_xlsx(df)
-                self.available_categories = []
-            else:
-                if not SQLITE_AVAILABLE:
-                    self.show_error("Backend SQLite niedostępny.")
-                    return
-                db_path = Path(self.db_entry.get())
-                if not db_path.is_file():
-                    self.show_error(f"Nie znaleziono bazy: {db_path}")
-                    return
-                ensure_schema(db_path)
-                self.available_years = get_available_years(db_path)
-                self.available_categories = get_available_categories_sqlite(db_path)
+            xlsx_path = Path(self.xlsx_entry.get())
+            if not xlsx_path.is_file():
+                self.show_error(f"Nie znaleziono pliku: {xlsx_path}")
+                return
+            df = load_xlsx_data(xlsx_path)
+            self.available_years = list_available_years_xlsx(df)
+            self.available_categories = []
 
             self.status_label.config(
                 text=f"Dostępne lata: {', '.join(map(str, self.available_years))}"
@@ -862,10 +536,6 @@ class ExportCSVTab(BaseTab):
             else:
                 self.years_var.set("all")
 
-            if backend == "sqlite":
-                self.category_combo["values"] = self.available_categories
-                if self.available_categories:
-                    self.category_combo.current(0)
         except Exception as exc:  # noqa: BLE001
             self.show_error(str(exc))
 
@@ -885,23 +555,7 @@ class ExportCSVTab(BaseTab):
                 years.append(int(part))
         return sorted(set(years))
 
-    def _on_category_change(self, _event=None) -> None:
-        backend = self.backend_var.get()
-        if backend != "sqlite" or not SQLITE_AVAILABLE:
-            return
-        category = self.category_var.get().strip().upper()
-        if not category or not self.available_years:
-            return
-        try:
-            db_path = Path(self.db_entry.get())
-            years = self._parse_years()
-            self.available_classes = get_available_classes(db_path, category, years)
-            self.classes_var.set("")
-        except Exception as exc:  # noqa: BLE001
-            self.show_error(str(exc))
-
     def _export_csv(self) -> None:
-        backend = self.backend_var.get()
         years = self._parse_years()
         category = self.category_var.get().strip().upper() or None
         classes_text = self.classes_var.get().strip().lower()
@@ -916,39 +570,18 @@ class ExportCSVTab(BaseTab):
             output_path.parent.mkdir(parents=True, exist_ok=True)
 
         try:
-            if backend == "xlsx":
-                if not category:
-                    self.show_error("Wybierz kategorię dla backendu XLSX.")
-                    return
-                result = build_new_progress_export(
-                    file_path=Path(self.xlsx_entry.get()),
-                    years=years,
-                    category=category,
-                    classes=classes,
-                )
-                saved_path = save_new_progress_csv(result, output_path, delimiter=delimiter)
-                self.status_label.config(text=f"Zapisano: {saved_path}")
-                self._preview_csv(saved_path)
-            else:
-                if not SQLITE_AVAILABLE:
-                    self.show_error("Backend SQLite niedostępny.")
-                    return
-                if not category:
-                    self.show_error("Wybierz kategorię dla backendu SQLite.")
-                    return
-                db_path = Path(self.db_entry.get())
-                ensure_schema(db_path)
-                config = load_config()
-                run = build_ranking_from_sqlite(
-                    db_path=db_path,
-                    category=category,
-                    years=years,
-                    classes=classes,
-                    config=config,
-                )
-                write_progress_csv(run, output_path, delimiter=delimiter)
-                self.status_label.config(text=f"Zapisano: {output_path}")
-                self._preview_csv(output_path)
+            if not category:
+                self.show_error("Wybierz kategorię.")
+                return
+            result = build_new_progress_export(
+                file_path=Path(self.xlsx_entry.get()),
+                years=years,
+                category=category,
+                classes=classes,
+            )
+            saved_path = save_new_progress_csv(result, output_path, delimiter=delimiter)
+            self.status_label.config(text=f"Zapisano: {saved_path}")
+            self._preview_csv(saved_path)
         except Exception as exc:  # noqa: BLE001
             self.show_error(str(exc))
 
@@ -963,7 +596,7 @@ class ExportCSVTab(BaseTab):
 
 
 class ChartsTab(BaseTab):
-    """Zakładka 4: Wykresy ELO par."""
+    """Zakładka 3: Wykresy ELO par."""
 
     def __init__(self, parent: tk.Widget, project_dir: Path) -> None:
         super().__init__(parent, project_dir)
@@ -977,27 +610,6 @@ class ChartsTab(BaseTab):
         self._build_widgets()
 
     def _build_widgets(self) -> None:
-        # Backend selection
-        backend_frame = ttk.LabelFrame(self, text="Backend danych", padding=10)
-        backend_frame.pack(fill=tk.X, padx=10, pady=5)
-
-        self.backend_var = tk.StringVar(value="xlsx")
-        ttk.Radiobutton(
-            backend_frame,
-            text="XLSX (data_new.xlsx)",
-            variable=self.backend_var,
-            value="xlsx",
-            command=self._on_backend_change,
-        ).pack(side=tk.LEFT, padx=10)
-        if SQLITE_AVAILABLE:
-            ttk.Radiobutton(
-                backend_frame,
-                text="SQLite (baza danych)",
-                variable=self.backend_var,
-                value="sqlite",
-                command=self._on_backend_change,
-            ).pack(side=tk.LEFT, padx=10)
-
         # XLSX path
         self.source_frame = ttk.Frame(self)
         self.source_frame.pack(fill=tk.X, padx=10, pady=2)
@@ -1012,23 +624,6 @@ class ChartsTab(BaseTab):
             command=lambda: self._pick_file(
                 self.xlsx_entry,
                 [("Excel files", "*.xlsx"), ("All files", "*.*")],
-            ),
-        ).pack(side=tk.LEFT, padx=4)
-
-        # SQLite path
-        self.db_frame = ttk.Frame(self)
-        self.db_frame.pack(fill=tk.X, padx=10, pady=2)
-        self.db_entry = self.make_labeled_entry(
-            self.db_frame,
-            "Baza SQLite:",
-            str(self.project_dir / "ttp_official.sqlite"),
-        )[1]
-        ttk.Button(
-            self.db_frame,
-            text="Przeglądaj...",
-            command=lambda: self._pick_file(
-                self.db_entry,
-                [("SQLite files", "*.sqlite"), ("All files", "*.*")],
             ),
         ).pack(side=tk.LEFT, padx=4)
 
@@ -1052,7 +647,6 @@ class ChartsTab(BaseTab):
         self.category_var = tk.StringVar()
         self.category_combo = ttk.Combobox(cat_row, textvariable=self.category_var, width=20)
         self.category_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.category_combo.bind("<<ComboboxSelected>>", self._on_category_change)
 
         # Classes
         class_row = ttk.Frame(filters_frame)
@@ -1121,7 +715,6 @@ class ChartsTab(BaseTab):
             tooltip="Narysuj wykres dla wybranych par",
         )
 
-        self._update_backend_ui()
         self._refresh_discovery()
 
     def _pick_file(self, entry: ttk.Entry, filetypes: list[tuple[str, str]]) -> None:
@@ -1140,41 +733,15 @@ class ChartsTab(BaseTab):
             self.output_entry.delete(0, tk.END)
             self.output_entry.insert(0, path)
 
-    def _update_backend_ui(self) -> None:
-        backend = self.backend_var.get()
-        if backend == "xlsx":
-            self.source_frame.pack(fill=tk.X, padx=10, pady=2, after=self.children.get("!labelframe"))
-            self.db_frame.pack_forget()
-        else:
-            self.source_frame.pack_forget()
-            self.db_frame.pack(fill=tk.X, padx=10, pady=2, after=self.children.get("!labelframe"))
-
-    def _on_backend_change(self) -> None:
-        self._update_backend_ui()
-        self._refresh_discovery()
-
     def _refresh_discovery(self) -> None:
-        backend = self.backend_var.get()
         try:
-            if backend == "xlsx":
-                xlsx_path = Path(self.xlsx_entry.get())
-                if not xlsx_path.is_file():
-                    self.show_error(f"Nie znaleziono pliku: {xlsx_path}")
-                    return
-                df = load_xlsx_data(xlsx_path)
-                self.available_years = list_available_years_xlsx(df)
-                self.available_categories = []
-            else:
-                if not SQLITE_AVAILABLE:
-                    self.show_error("Backend SQLite niedostępny.")
-                    return
-                db_path = Path(self.db_entry.get())
-                if not db_path.is_file():
-                    self.show_error(f"Nie znaleziono bazy: {db_path}")
-                    return
-                ensure_schema(db_path)
-                self.available_years = get_available_years(db_path)
-                self.available_categories = get_available_categories_sqlite(db_path)
+            xlsx_path = Path(self.xlsx_entry.get())
+            if not xlsx_path.is_file():
+                self.show_error(f"Nie znaleziono pliku: {xlsx_path}")
+                return
+            df = load_xlsx_data(xlsx_path)
+            self.available_years = list_available_years_xlsx(df)
+            self.available_categories = []
 
             self.status_label.config(
                 text=f"Dostępne lata: {', '.join(map(str, self.available_years))}"
@@ -1184,10 +751,6 @@ class ChartsTab(BaseTab):
             else:
                 self.years_var.set("all")
 
-            if backend == "sqlite":
-                self.category_combo["values"] = self.available_categories
-                if self.available_categories:
-                    self.category_combo.current(0)
         except Exception as exc:  # noqa: BLE001
             self.show_error(str(exc))
 
@@ -1207,23 +770,7 @@ class ChartsTab(BaseTab):
                 years.append(int(part))
         return sorted(set(years))
 
-    def _on_category_change(self, _event=None) -> None:
-        backend = self.backend_var.get()
-        if backend != "sqlite" or not SQLITE_AVAILABLE:
-            return
-        category = self.category_var.get().strip().upper()
-        if not category or not self.available_years:
-            return
-        try:
-            db_path = Path(self.db_entry.get())
-            years = self._parse_years()
-            self.available_classes = get_available_classes(db_path, category, years)
-            self.classes_var.set("")
-        except Exception as exc:  # noqa: BLE001
-            self.show_error(str(exc))
-
     def _load_pairs(self) -> None:
-        backend = self.backend_var.get()
         years = self._parse_years()
         category = self.category_var.get().strip().upper() or None
         classes_text = self.classes_var.get().strip().lower()
@@ -1232,54 +779,15 @@ class ChartsTab(BaseTab):
             classes = [c.strip().upper() for c in classes_text.replace(";", ",").split(",") if c.strip()]
 
         try:
-            if backend == "xlsx":
-                if not category:
-                    self.show_error("Wybierz kategorię dla backendu XLSX.")
-                    return
-                rows = build_progress_rows(
-                    Path(self.xlsx_entry.get()),
-                    years,
-                    category,
-                    classes,
-                )
-            else:
-                if not SQLITE_AVAILABLE:
-                    self.show_error("Backend SQLite niedostępny.")
-                    return
-                if not category:
-                    self.show_error("Wybierz kategorię dla backendu SQLite.")
-                    return
-                db_path = Path(self.db_entry.get())
-                ensure_schema(db_path)
-                config = load_config()
-                run = build_ranking_from_sqlite(
-                    db_path=db_path,
-                    category=category,
-                    years=years,
-                    classes=classes,
-                    config=config,
-                )
-                rows = []
-                for row in run.progress_rows:
-                    dancer_1, dancer_2 = row["pair"].split(",")[:2] if "," in row["pair"] else ("", "")
-                    rows.append({
-                        "rok": str(row["season"]),
-                        "kolejnosc_turnieju": str(row["event_id"]),
-                        "kod_turnieju": row["tournament_code"],
-                        "turniej": row["tournament_name"],
-                        "kategoria_bazowa": row["base_category"],
-                        "podkategoria": row["cat_code"],
-                        "klasa": row["class_code"] or "",
-                        "lokata": str(row["rank"]),
-                        "pair_id": str(row["pair_id"]),
-                        "para": row["pair"],
-                        "tancerz_1": dancer_1.strip(),
-                        "tancerz_2": dancer_2.strip(),
-                        "punkty_przed": f"{row['punkty_przed']:.2f}",
-                        "punkty_po": f"{row['punkty_po']:.2f}",
-                        "roznica_punktow": f"{row['roznica_punktow']:.2f}",
-                        "_row_order": str(len(rows) + 1),
-                    })
+            if not category:
+                self.show_error("Wybierz kategorię.")
+                return
+            rows = build_progress_rows(
+                Path(self.xlsx_entry.get()),
+                years,
+                category,
+                classes,
+            )
 
             self.progress_rows = rows
             self._populate_pair_list(rows)
@@ -1332,11 +840,7 @@ class ChartsTab(BaseTab):
             if not output_path.parent.exists():
                 output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        backend = self.backend_var.get()
-        source_path = (
-            Path(self.xlsx_entry.get()) if backend == "xlsx"
-            else Path(self.db_entry.get())
-        )
+        source_path = Path(self.xlsx_entry.get())
 
         def plot_task() -> None:
             pair_series = resolve_pair_series(
@@ -1516,329 +1020,6 @@ class ChartsTab(BaseTab):
         chart_window.protocol("WM_DELETE_WINDOW", on_close)
 
 
-class MigrationsTab(BaseTab):
-    """Zakładka 5: Zarządzanie migracjami bazy SQLite."""
-
-    def __init__(self, parent: tk.Widget, project_dir: Path) -> None:
-        super().__init__(parent, project_dir)
-        if not SQLITE_AVAILABLE:
-            ttk.Label(self, text="Backend SQLite niedostępny.").pack(padx=20, pady=20)
-            return
-        self._build_widgets()
-
-    def _build_widgets(self) -> None:
-        # Database selection
-        db_frame = ttk.LabelFrame(self, text="Baza danych", padding=10)
-        db_frame.pack(fill=tk.X, padx=10, pady=5)
-
-        self.db_entry = self.make_labeled_entry(
-            db_frame,
-            "Baza SQLite:",
-            str(self.project_dir / "ttp_official.sqlite"),
-            tooltip="Baza do zarządzania migracjami",
-        )[1]
-        ttk.Button(
-            db_frame,
-            text="Przeglądaj...",
-            command=lambda: self._pick_file(),
-        ).pack(side=tk.LEFT, padx=4)
-
-        # Target version
-        target_frame = ttk.Frame(self)
-        target_frame.pack(fill=tk.X, padx=10, pady=2)
-        ttk.Label(target_frame, text="Wersja docelowa:", width=18).pack(side=tk.LEFT)
-        self.target_var = tk.StringVar(value="najnowsza")
-        ttk.Combobox(
-            target_frame,
-            textvariable=self.target_var,
-            values=["najnowsza", "1", "2"],
-            width=15,
-        ).pack(side=tk.LEFT)
-        ttk.Label(target_frame, text=f"(obecna najnowsza: v{CURRENT_SCHEMA_VERSION})").pack(side=tk.LEFT, padx=4)
-
-        # Buttons
-        btn_frame = ttk.Frame(self)
-        btn_frame.pack(fill=tk.X, padx=10, pady=10)
-        self.make_button(btn_frame, "Sprawdź status", self._check_status)
-        self.make_button(btn_frame, "Uruchom migracje", self._run_migrations)
-        self.status_label = self.make_status_label(btn_frame)
-
-        # Output
-        out_frame = ttk.LabelFrame(self, text="Status migracji", padding=10)
-        out_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
-
-        self.status_text = tk.Text(out_frame, wrap=tk.WORD, font=("consolas", 10))
-        scrollbar = ttk.Scrollbar(out_frame, command=self.status_text.yview)
-        self.status_text.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.status_text.pack(fill=tk.BOTH, expand=True)
-
-        self._check_status()
-
-    def _pick_file(self) -> None:
-        path = filedialog.askopenfilename(
-            filetypes=[("SQLite files", "*.sqlite"), ("All files", "*.*")]
-        )
-        if path:
-            self.db_entry.delete(0, tk.END)
-            self.db_entry.insert(0, path)
-
-    def _check_status(self) -> None:
-        db_path = Path(self.db_entry.get())
-        if not db_path.is_file():
-            self.status_text.delete("1.0", tk.END)
-            self.status_text.insert("1.0", f"Baza nie istnieje: {db_path}\nZostanie utworzona przy migracji.")
-            return
-
-        try:
-            current = get_current_version(db_path)
-            applied = get_applied_migrations(db_path)
-
-            lines = [f"Obecna wersja: v{current}"]
-            lines.append(f"Najnowsza wersja: v{CURRENT_SCHEMA_VERSION}")
-            lines.append("")
-            lines.append("Zastosowane migracje:")
-            if applied:
-                for version, name, applied_at in applied:
-                    lines.append(f"  v{version}: {name} ({applied_at})")
-            else:
-                lines.append("  (brak)")
-
-            if current < CURRENT_SCHEMA_VERSION:
-                pending = CURRENT_SCHEMA_VERSION - current
-                lines.append("")
-                lines.append(f"Oczekujące migracje: {pending}")
-
-            self.status_text.delete("1.0", tk.END)
-            self.status_text.insert("1.0", "\n".join(lines))
-            self.status_label.config(text=f"Status: v{current}")
-        except Exception as exc:  # noqa: BLE001
-            self.show_error(str(exc))
-
-    def _run_migrations(self) -> None:
-        db_path = Path(self.db_entry.get())
-        target_text = self.target_var.get().strip().lower()
-        target_version = None
-        if target_text and target_text != "najnowsza":
-            target_version = int(target_text)
-
-        self.status_label.config(text="Uruchamianie migracji...")
-
-        def migrate_task() -> None:
-            if not db_path.is_file():
-                ensure_schema(db_path, target_version)
-            else:
-                run_migrations(db_path, target_version)
-
-        def on_done(_result) -> None:
-            self._check_status()
-            self.status_label.config(text="Migracje zakończone.")
-
-        self.run_in_thread(migrate_task, on_done)
-
-
-class TournamentDateTab(BaseTab):
-    """Zakładka 6: Edycja dat turniejów w bazie SQLite."""
-
-    def __init__(self, parent: tk.Widget, project_dir: Path) -> None:
-        super().__init__(parent, project_dir)
-        if not SQLITE_AVAILABLE:
-            ttk.Label(self, text="Backend SQLite niedostępny.").pack(padx=20, pady=20)
-            return
-        self._build_widgets()
-
-    def _build_widgets(self) -> None:
-        # Database selection
-        db_frame = ttk.LabelFrame(self, text="Baza danych", padding=10)
-        db_frame.pack(fill=tk.X, padx=10, pady=5)
-
-        self.db_entry = self.make_labeled_entry(
-            db_frame,
-            "Baza SQLite:",
-            str(self.project_dir / "ttp_official.sqlite"),
-            tooltip="Baza do edycji dat turniejów",
-        )[1]
-        ttk.Button(
-            db_frame,
-            text="Przeglądaj...",
-            command=lambda: self._pick_file(),
-        ).pack(side=tk.LEFT, padx=4)
-
-        # Filters
-        filters_frame = ttk.LabelFrame(self, text="Filtry", padding=10)
-        filters_frame.pack(fill=tk.X, padx=10, pady=5)
-
-        # Year filter
-        year_row = ttk.Frame(filters_frame)
-        year_row.pack(fill=tk.X, pady=2)
-        ttk.Label(year_row, text="Rok:", width=18).pack(side=tk.LEFT)
-        self.year_var = tk.StringVar(value="")
-        self.year_combo = ttk.Combobox(year_row, textvariable=self.year_var, width=20)
-        self.year_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.year_combo.bind("<<ComboboxSelected>>", self._on_year_change)
-
-        # Buttons
-        btn_frame = ttk.Frame(self)
-        btn_frame.pack(fill=tk.X, padx=10, pady=10)
-        self.make_button(
-            btn_frame, "Odśwież", self._refresh_tournaments,
-            tooltip="Załaduj turnieje z bazy",
-        )
-        self.make_button(
-            btn_frame, "Zapisz zmiany", self._save_changes,
-            tooltip="Zapisz wszystkie zmiany dat",
-        )
-        self.status_label = self.make_status_label(btn_frame)
-
-        # Tournament list with dates
-        list_frame = ttk.LabelFrame(self, text="Turnieje (edytuj daty)", padding=10)
-        list_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
-
-        # Scrollable frame for tournament rows
-        canvas = tk.Canvas(list_frame)
-        scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=canvas.yview)
-        scrollable_frame = ttk.Frame(canvas)
-
-        scrollable_frame.bind(
-            "<Configure>",
-            lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
-        )
-
-        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
-        canvas.configure(yscrollcommand=scrollbar.set)
-
-        canvas.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
-
-        self.canvas = canvas
-        self.scrollable_frame = scrollable_frame
-        self.tournament_entries: list[tuple[int, tk.StringVar]] = []
-
-        # Initial refresh
-        self._refresh_tournaments()
-
-    def _pick_file(self) -> None:
-        path = filedialog.askopenfilename(
-            filetypes=[("SQLite files", "*.sqlite"), ("All files", "*.*")]
-        )
-        if path:
-            self.db_entry.delete(0, tk.END)
-            self.db_entry.insert(0, path)
-            self._refresh_tournaments()
-
-    def _refresh_tournaments(self) -> None:
-        """Load tournaments from DB and display in editable list."""
-        db_path = Path(self.db_entry.get())
-        if not db_path.is_file():
-            self.show_error(f"Nie znaleziono bazy: {db_path}")
-            return
-
-        try:
-            ensure_schema(db_path)
-
-            # Clear existing entries
-            for widget in self.scrollable_frame.winfo_children():
-                widget.destroy()
-            self.tournament_entries.clear()
-
-            # Get tournaments ordered by date (nulls last)
-            import sqlite3
-            with sqlite3.connect(str(db_path)) as conn:
-                conn.row_factory = sqlite3.Row
-                rows = conn.execute("""
-                    SELECT tournament_id, season, tournament_code, tournament_name, event_date
-                    FROM tournaments
-                    ORDER BY
-                        CASE WHEN event_date IS NOT NULL THEN 0 ELSE 1 END,
-                        event_date ASC,
-                        season ASC,
-                        tournament_code ASC
-                """).fetchall()
-
-            if not rows:
-                ttk.Label(
-                    self.scrollable_frame,
-                    text="Brak turniejów w bazie.",
-                    padding=10,
-                ).pack()
-                return
-
-            # Update year combobox
-            years = sorted({row["season"] for row in rows})
-            self.year_combo["values"] = [""] + [str(y) for y in years]
-
-            # Header
-            header = ttk.Frame(self.scrollable_frame)
-            header.pack(fill=tk.X, pady=2)
-            ttk.Label(header, text="Sezon", width=8).pack(side=tk.LEFT, padx=2)
-            ttk.Label(header, text="Kod", width=10).pack(side=tk.LEFT, padx=2)
-            ttk.Label(header, text="Nazwa turnieju", width=40).pack(side=tk.LEFT, padx=2)
-            ttk.Label(header, text="Data (RRRR-MM-DD)", width=20).pack(side=tk.LEFT, padx=2)
-
-            # Tournament rows
-            for row in rows:
-                tournament_id = row["tournament_id"]
-                frame = ttk.Frame(self.scrollable_frame)
-                frame.pack(fill=tk.X, pady=1)
-
-                ttk.Label(frame, text=str(row["season"]), width=8).pack(side=tk.LEFT, padx=2)
-                ttk.Label(frame, text=row["tournament_code"], width=10).pack(side=tk.LEFT, padx=2)
-                ttk.Label(frame, text=row["tournament_name"], width=40).pack(side=tk.LEFT, padx=2)
-
-                date_var = tk.StringVar(value=row["event_date"] or "")
-                date_entry = ttk.Entry(frame, textvariable=date_var, width=20)
-                date_entry.pack(side=tk.LEFT, padx=2)
-
-                self.tournament_entries.append((tournament_id, date_var))
-
-            self.status_label.config(text=f"Załadowano {len(rows)} turniejów.")
-
-        except Exception as exc:  # noqa: BLE001
-            self.show_error(str(exc))
-
-    def _on_year_change(self, _event=None) -> None:
-        """Filter tournaments by selected year."""
-        self._refresh_tournaments()
-
-    def _save_changes(self) -> None:
-        """Save all edited dates back to database."""
-        db_path = Path(self.db_entry.get())
-        if not db_path.is_file():
-            self.show_error(f"Nie znaleziono bazy: {db_path}")
-            return
-
-        try:
-            import sqlite3
-            from datetime import datetime
-
-            with sqlite3.connect(str(db_path)) as conn:
-                saved_count = 0
-                for tournament_id, date_var in self.tournament_entries:
-                    date_str = date_var.get().strip()
-
-                    # Validate date format if not empty
-                    if date_str:
-                        try:
-                            datetime.strptime(date_str, "%Y-%m-%d")
-                        except ValueError:
-                            self.show_error(f"Nieprawidłowy format daty: {date_str}. Użyj RRRR-MM-DD.")
-                            return
-
-                    conn.execute(
-                        "UPDATE tournaments SET event_date = ? WHERE tournament_id = ?",
-                        (date_str or None, tournament_id),
-                    )
-                    saved_count += 1
-
-                conn.commit()
-
-            self.status_label.config(text=f"Zapisano {saved_count} dat turniejów.")
-            self.show_info(f"Zapisano {saved_count} dat turniejów.")
-
-        except Exception as exc:  # noqa: BLE001
-            self.show_error(str(exc))
-
-
 class RankingApp:
     """Główne okno aplikacji z Notebookiem zakładek."""
 
@@ -1859,34 +1040,18 @@ class RankingApp:
 
         # Tabs
         self.ranking_tab = RankingTab(self.notebook, self.project_dir)
-        self.import_tab = ImportSQLTab(self.notebook, self.project_dir)
         self.export_tab = ExportCSVTab(self.notebook, self.project_dir)
         self.charts_tab = ChartsTab(self.notebook, self.project_dir)
-        self.migrations_tab = None  # lazy init
-        self.tournament_date_tab = None  # lazy init
 
         self.notebook.add(self.ranking_tab, text="1. Ranking")
-        self.notebook.add(self.import_tab, text="2. Import SQL")
-        self.notebook.add(self.export_tab, text="3. Export CSV")
-        self.notebook.add(self.charts_tab, text="4. Charts")
-        self.notebook.add(self._get_migrations_tab(), text="5. Migrations")
-        self.notebook.add(self._get_tournament_date_tab(), text="6. Tournament Dates")
+        self.notebook.add(self.export_tab, text="2. Export CSV")
+        self.notebook.add(self.charts_tab, text="3. Charts")
 
         # Status bar
         self.status_bar = ttk.Label(
             self.root, text="Gotowy", relief=tk.SUNKEN, anchor=tk.W
         )
         self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
-
-    def _get_migrations_tab(self) -> MigrationsTab:
-        if self.migrations_tab is None:
-            self.migrations_tab = MigrationsTab(self.notebook, self.project_dir)
-        return self.migrations_tab
-
-    def _get_tournament_date_tab(self) -> TournamentDateTab:
-        if self.tournament_date_tab is None:
-            self.tournament_date_tab = TournamentDateTab(self.notebook, self.project_dir)
-        return self.tournament_date_tab
 
     def mainloop(self) -> None:
         self.root.mainloop()
