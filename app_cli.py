@@ -13,11 +13,6 @@ import argparse
 import sys
 from pathlib import Path
 
-# Add project root to path
-_PROJECT_ROOT = Path(__file__).resolve().parent
-if str(_PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(_PROJECT_ROOT))
-
 
 def run_export_progress(args: argparse.Namespace, project_dir: Path) -> int:
     """
@@ -31,11 +26,9 @@ def run_export_progress(args: argparse.Namespace, project_dir: Path) -> int:
         Exit code (0 = success, 1 = error)
     """
     try:
-        from new_progress_export import (
+        from new_ranking_service import (
             build_new_progress_export,
             save_new_progress_csv,
-        )
-        from new_ranking_service import (
             list_available_categories_for_years_xlsx,
             list_available_classes_for_category_and_years_xlsx,
             list_available_years_xlsx,
@@ -112,6 +105,7 @@ def run_export_progress(args: argparse.Namespace, project_dir: Path) -> int:
     except Exception as exc:  # noqa: BLE001
         print(f"Błąd eksportu: {exc}", file=sys.stderr)
         return 1
+    return 0
 
 
 def run_plot(args: argparse.Namespace, project_dir: Path) -> int:
@@ -129,8 +123,8 @@ def run_plot(args: argparse.Namespace, project_dir: Path) -> int:
         from new_pair_progress_plot import (
             build_progress_rows,
             filter_pair_catalog,
-            normalize_text,
             plot_pair_progress,
+            print_pairs,
             resolve_pair_series,
             unique_pairs,
         )
@@ -219,16 +213,7 @@ def run_plot(args: argparse.Namespace, project_dir: Path) -> int:
     if args.list_pairs:
         pairs = filter_pair_catalog(unique_pairs(rows), args.search)
         print(f"Plik: {xlsx_path}")
-        limit = max(args.limit, 1) if args.limit else 50
-        for index, pair in enumerate(pairs, start=1):
-            if index > limit:
-                print(f"... pominięto kolejne pozycje; zwiększ --limit, aby zobaczyć więcej.")
-                break
-            print(
-                f"{index:>3}. [{pair['pair_id']}] {pair['para']} "
-                f"| występy: {pair['wystepy']} "
-                f"| turnieje: {pair['pierwszy']} - {pair['ostatni']}"
-            )
+        print_pairs(pairs, max(args.limit, 1) if args.limit else 50)
         return 0
 
     # Resolve pair selection

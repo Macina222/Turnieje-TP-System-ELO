@@ -16,31 +16,221 @@ from __future__ import annotations
 
 import argparse
 import csv
-import os
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
 import pandas as pd
 
-# Dodajemy katalog nadrzędny do ścieżki, żeby móc zaimportować legacy
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+# ---------------------------------------------------------------------------
+# Kategorie i klasy
+# ---------------------------------------------------------------------------
 
-from legacy.ranking_service import (
-    BASE_CATEGORIES,
-    RankingConfig,
-    _class_for_filename,
-    _class_sort_key,
-    aktualizacja_rankingu,
-    detect_base_category,
-    extract_base_and_class,
-    format_class_for_display,
-    format_classes_for_display,
-    get_default_elo_for_class,
-    load_ranking_config,
-    normalize_years,
+# Kolejność klas od najwyższej do najniższej (do sortowania wyświetlania)
+CLASS_ORDER = ["S", "OPEN", "A", "B", "C"]
+
+# Prefiksy kategorii bazowych — dłuższe muszą być sprawdzane pierwsze,
+# żeby np. "VIII" nie wpadło do "VII" albo "V".
+BASE_CATEGORY_MATCHERS = (
+    ("VIII", "viii"),
+    ("VII", "vii"),
+    ("VI", "vi"),
+    ("V", "v"),
+    ("IV", "iv"),
+    ("III", "iii"),
+    ("II", "ii"),
+    ("I", "i"),
 )
+
+BASE_CATEGORIES = tuple(label for label, _ in BASE_CATEGORY_MATCHERS)
+
+
+def extract_base_and_class(category_slug: str) -> tuple[str | None, str]:
+    """
+    Rozkłada kod kategorii na (kategoria_bazowa, klasa).
+
+    Przykłady: 'vb' -> ('V', 'B'), 'vopen' -> ('V', 'OPEN'),
+    'v' -> ('V', ''), 'xiv' -> (None, '').
+    """
+    if not category_slug:
+        return None, ""
+    normalized = category_slug.strip().lower()
+    for label, prefix in BASE_CATEGORY_MATCHERS:
+        if normalized.startswith(prefix):
+            return label, normalized[len(prefix):].upper()
+    return None, ""
+
+
+def detect_base_category(category_slug: str | None) -> str | None:
+    """Zwraca tylko kategorię bazową (I–VIII) z danego kodu."""
+    if not category_slug:
+        return None
+    return extract_base_and_class(category_slug)[0]
+
+
+def _class_sort_key(klasa: str) -> tuple:
+    """Klucz sortowania klas według CLASS_ORDER, nieznane klasy na końcu."""
+    try:
+        return (0, CLASS_ORDER.index(klasa), klasa)
+    except ValueError:
+        return (1, 0, klasa)
+
+
+def format_class_for_display(klasa: str) -> str:
+    """Zwraca czytelną etykietę klasy do raportów i komunikatów."""
+    return klasa if klasa else "(brak sufiksu)"
+
+
+def format_classes_for_display(classes: Iterable[str]) -> str:
+    """Formatuje listę klas do wyświetlenia użytkownikowi."""
+    class_list = list(classes)
+    if not class_list:
+        return "wszystkie"
+    return ", ".join(format_class_for_display(klasa) for klasa in class_list)
+
+
+def _class_for_filename(klasa: str) -> str:
+    """Zwraca bezpieczny fragment nazwy pliku dla klasy."""
+    return klasa if klasa else "bez_sufiksu"
+
+
+def normalize_years(years: Iterable[int | str] | None) -> tuple[int, ...]:
+    """Normalizuje listę lat do unikalnej, posortowanej krotki liczb całkowitych."""
+    if years is None:
+        return tuple()
+    return tuple(sorted({int(str(year).strip()) for year in years if str(year).strip()}))
+
+
+# ---------------------------------------------------------------------------
+# Konfiguracja (config.txt)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class RankingConfig:
+    """Parametry ELO z config.txt."""
+    k_factor: float
+    d_factor: float
+    # Domyślne ELO per klasa, np. {"C": 800, "B": 900, "OPEN": 950}
+    class_default_elos: dict[str, float]
+
+
+def _parse_config_number(raw_value: str, key: str, line_number: int) -> float:
+    """Parsuje jedną liczbę z config.txt (dopuszcza przecinek dziesiętny)."""
+    value = raw_value.split("#", 1)[0].strip().replace(",", ".")
+    if not value:
+        raise ValueError(f"Brak wartości dla {key} w pliku config.txt (linia {line_number}).")
+    try:
+        return float(value)
+    except ValueError as exc:
+        raise ValueError(
+            f"Nieprawidłowa wartość dla {key} w pliku config.txt "
+            f"(linia {line_number}): {raw_value.strip()}"
+        ) from exc
+
+
+def load_ranking_config(config_path: str | Path | None = None) -> RankingConfig:
+    """
+    Wczytuje config.txt. Klucze: K, D (wymagane) oraz defaultelo<KLASA>,
+    np. defaulteloB=900. Klasa bez wpisu dostaje defaulteloOPEN (albo 950).
+    """
+    path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
+    if not path.is_file():
+        raise FileNotFoundError(f"Nie znaleziono pliku konfiguracyjnego: {path}")
+
+    values: dict[str, float] = {}
+    class_elos: dict[str, float] = {}
+    for line_number, raw_line in enumerate(
+        path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            raise ValueError(
+                f"Nieprawidłowy wpis w pliku config.txt (linia {line_number}): {raw_line}"
+            )
+        key, value = line.split("=", 1)
+        normalized_key = key.strip().lower()
+        if normalized_key in {"k", "d"}:
+            values[normalized_key] = _parse_config_number(
+                value, normalized_key.upper(), line_number
+            )
+        elif normalized_key.startswith("defaultelo"):
+            klasa = normalized_key[len("defaultelo"):].upper()
+            class_elos[klasa] = _parse_config_number(value, normalized_key, line_number)
+
+    missing = [key.upper() for key in ("k", "d") if key not in values]
+    if missing:
+        raise ValueError("Brakuje wymaganych wartości w config.txt: " + ", ".join(missing))
+    if values["k"] < 0:
+        raise ValueError("Wartość K w config.txt nie może być ujemna.")
+    if values["d"] <= 0:
+        raise ValueError("Wartość D w config.txt musi być dodatnia.")
+
+    return RankingConfig(
+        k_factor=values["k"],
+        d_factor=values["d"],
+        class_default_elos=class_elos,
+    )
+
+
+def get_default_elo_for_class(class_code: str | None, class_default_elos: dict[str, float]) -> float:
+    """Startowe ELO dla klasy; brak klasy albo brak wpisu = OPEN."""
+    cls = (class_code or "OPEN").upper()
+    return class_default_elos.get(cls, class_default_elos.get("OPEN", 950.0))
+
+
+# ---------------------------------------------------------------------------
+# Algorytm ELO
+# ---------------------------------------------------------------------------
+
+def oblicz_oczekiwane_elo(ranking_a: float, ranking_b: float, wskaznik_d: float) -> float:
+    """Liczy oczekiwany wynik pary A przeciwko parze B według wzoru ELO."""
+    return 1 / (1 + 10 ** ((ranking_b - ranking_a) / wskaznik_d))
+
+
+def aktualizacja_rankingu(
+    lista_par: list[dict[str, object]],
+    wskaznik_k: float,
+    wskaznik_d: float,
+) -> None:
+    """
+    Aktualizuje ELO wszystkich par jednego turnieju (w miejscu).
+
+    Każda para jest porównywana z każdą inną: niższa lokata = wygrana (1),
+    wyższa = porażka (0), równa = remis (0.5). Suma (wynik - oczekiwany)
+    jest skalowana przez efektywne K = K / (n-1).
+    """
+    if wskaznik_d == 0:
+        raise ValueError("Wskaznik D nie moze byc rowny 0.")
+    n = len(lista_par)
+    if n < 2:
+        return
+
+    zmiany = [0.0] * n
+    for i in range(n):
+        for j in range(n):
+            if i == j:
+                continue
+            expected = oblicz_oczekiwane_elo(
+                float(lista_par[i]["elo"]),
+                float(lista_par[j]["elo"]),
+                wskaznik_d,
+            )
+            place_i = int(lista_par[i]["place"])
+            place_j = int(lista_par[j]["place"])
+            if place_i < place_j:
+                actual = 1.0
+            elif place_i > place_j:
+                actual = 0.0
+            else:
+                actual = 0.5
+            zmiany[i] += actual - expected
+
+    efektywne_k = wskaznik_k / (n - 1)
+    for i in range(n):
+        lista_par[i]["elo"] = float(lista_par[i]["elo"]) + zmiany[i] * efektywne_k
+
 
 # ---------------------------------------------------------------------------
 # Stałe
@@ -103,11 +293,11 @@ def _normalize_class_filter(classes: Iterable[str] | None) -> set[str] | None:
 
 
 def _sort_classes(classes: Iterable[str]) -> tuple[str, ...]:
-    """Sortuje klasy dokładnie tak jak legacy."""
+    """Sortuje klasy według CLASS_ORDER."""
     return tuple(sorted(classes, key=_class_sort_key))
 
 
-def _split_pair_name(pair_name: str) -> tuple[str, str]:
+def split_pair_name(pair_name: str) -> tuple[str, str]:
     """Rozbija pole pary na dwóch tancerzy, jeśli separator jest jednoznaczny."""
     parts = [part.strip() for part in str(pair_name).split(",")]
     if len(parts) != 2:
@@ -193,6 +383,8 @@ def load_xlsx_data(file_path: str | Path | None = None) -> pd.DataFrame:
     path = Path(file_path) if file_path else DEFAULT_XLSX_PATH
     df = pd.read_excel(path, header=3)
     _validate_xlsx_columns(df)
+    # Ta sama para dwa razy w jednej kategorii turnieju zaburzyłaby ELO.
+    df = df.drop_duplicates(["season", "turnament code", "cat code", "pair id"])
     # Odwracamy — najstarsze na początek
     df = df.iloc[::-1].reset_index(drop=True)
     return df
@@ -415,6 +607,7 @@ def build_new_ranking(
     category: str | None = None,
     classes: Iterable[str] | None = None,
     config_path: str | Path | None = None,
+    df: pd.DataFrame | None = None,
 ) -> NewRankingBuildResult:
     """
     Buduje ranking ELO dla wybranej kategorii, lat i klas.
@@ -425,8 +618,10 @@ def build_new_ranking(
     - category: kategoria bazowa (I-VIII)
     - classes: lista klas do uwzględnienia
     - config_path: ścieżka do pliku config.txt
+    - df: już wczytane dane (pomija ponowny odczyt pliku)
     """
-    df = load_xlsx_data(file_path)
+    if df is None:
+        df = load_xlsx_data(file_path)
     config = load_ranking_config(config_path or DEFAULT_CONFIG_PATH)
 
     selected_years = (
@@ -494,7 +689,7 @@ def build_new_progress_export(
     """
     Buduje historię zmian punktów par po każdym turnieju.
 
-    Odpowiednik ``build_progress_export`` z legacy, ale czyta z xlsx.
+    Wynik służy do eksportu CSV i do wykresów.
     """
     df = load_xlsx_data(file_path)
     config = load_ranking_config(config_path or DEFAULT_CONFIG_PATH)
@@ -594,7 +789,7 @@ def save_new_progress_csv(
         writer = csv.DictWriter(csv_file, fieldnames=fieldnames, delimiter=delimiter)
         writer.writeheader()
         for row in result.rows:
-            dancer_1, dancer_2 = _split_pair_name(row.pair_name)
+            dancer_1, dancer_2 = split_pair_name(row.pair_name)
             writer.writerow({
                 "rok": row.year,
                 "kolejnosc_turnieju": row.tournament_order,
@@ -714,6 +909,7 @@ def run_new_ranking(
                 category=cat,
                 classes=classes,
                 config_path=config_path,
+                df=df,
             )
         except ValueError as exc:
             if generate_all_categories and classes is not None:
@@ -1008,69 +1204,3 @@ def run_cli_from_args(args: argparse.Namespace, project_dir: Path) -> int:
         print(f"Zapisano do: {saved_path}")
 
     return 0
-
-
-def build_argument_parser() -> argparse.ArgumentParser:
-    """Buduje parser argumentów dla terminalowego rankingu nowego formatu."""
-    parser = argparse.ArgumentParser(
-        description="Kalkulator rankingu ELO dla data_new.xlsx."
-    )
-    parser.add_argument(
-        "--input-excel",
-        help="Ścieżka pliku xlsx. Domyślnie: data_new.xlsx.",
-    )
-    parser.add_argument(
-        "--category",
-        help="Kategoria bazowa rankingu, np. V albo III.",
-    )
-    parser.add_argument(
-        "--years",
-        nargs="+",
-        help="Lata lub zakresy lat, np. 2024 2025 albo 2021-2025.",
-    )
-    parser.add_argument(
-        "--classes",
-        nargs="+",
-        help="Klasy do uwzględnienia, np. B A albo S. Brak = wszystkie.",
-    )
-    parser.add_argument(
-        "--output",
-        help="Opcjonalna ścieżka pliku wyjściowego dla jednej kategorii.",
-    )
-    parser.add_argument(
-        "--output-dir",
-        default="txt",
-        help="Katalog wyjściowy dla --all-categories. Domyślnie: txt.",
-    )
-    parser.add_argument(
-        "--all-categories",
-        action="store_true",
-        help="Wygeneruj raporty dla wszystkich kategorii dostępnych w latach.",
-    )
-    return parser
-
-
-def main() -> None:
-    """Punkt wejścia CLI bez GUI."""
-    project_dir = Path(__file__).resolve().parent
-    parser = build_argument_parser()
-    args = parser.parse_args()
-    xlsx_path = (
-        Path(args.input_excel) if args.input_excel
-        else project_dir / "data_new.xlsx"
-    )
-
-    has_cli_arguments = bool(
-        args.category or args.years or args.classes or args.output or args.all_categories
-    )
-
-    try:
-        if has_cli_arguments:
-            raise SystemExit(run_cli_from_args(args, project_dir))
-        raise SystemExit(run_cli_interactive(project_dir, xlsx_path))
-    except (FileNotFoundError, ImportError, ValueError) as exc:
-        raise SystemExit(f"Błąd: {exc}") from exc
-
-
-if __name__ == "__main__":
-    main()

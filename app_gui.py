@@ -7,76 +7,44 @@ Główne okno z 3 zakładkami Notebook:
 2. Export CSV   — eksport historii zmian punktów do CSV
 3. Charts       — wykresy ELO par
 
-Wszystkie funkcje delegują do istniejących modułów:
-- new_ranking_service.py (ranking)
-- new_pair_progress_plot.py (wykresy)
-- new_progress_export.py (eksport CSV)
+Obliczenia: new_ranking_service.py, wykresy: new_pair_progress_plot.py.
 """
 
 from __future__ import annotations
 
-import os
 import sys
-import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-# Add project root to sys.path
-_PROJECT_ROOT = Path(__file__).resolve().parent
-if str(_PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(_PROJECT_ROOT))
-
 from new_ranking_service import (
     build_default_new_output_filename,
+    build_new_progress_export,
     build_new_ranking,
     format_new_ranking_report,
     list_available_categories_for_years_xlsx,
-    list_available_classes_for_category_and_years_xlsx,
     list_available_years_xlsx,
     load_xlsx_data,
+    parse_years_text,
+    save_new_progress_csv,
     save_new_ranking_report,
 )
 
-# Check for plotting
 try:
-    import matplotlib
-    # Use TkAgg backend for embedding in tkinter
-    matplotlib.use("TkAgg")
-    import matplotlib.pyplot as plt
     from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
-    import seaborn as sns
-    PLOT_AVAILABLE = True
-except ImportError as exc:
-    PLOT_AVAILABLE = False
-    print(f"Ostrzeżenie: Wykresy niedostępne: {exc}", file=sys.stderr)
+    from matplotlib.figure import Figure
 
-# Try to import plotting
-try:
     from new_pair_progress_plot import (
         build_progress_rows,
+        draw_pair_progress,
         filter_pair_catalog,
-        normalize_text,
-        plot_pair_progress,
         resolve_pair_series,
         unique_pairs,
     )
     PLOT_AVAILABLE = True
 except ImportError as exc:
     PLOT_AVAILABLE = False
-    print(f"Ostrzeżenie: Moduł wykresów niedostępny: {exc}", file=sys.stderr)
-
-# Try to import progress export
-try:
-    from new_progress_export import (
-        build_default_new_progress_filename,
-        build_new_progress_export,
-        save_new_progress_csv,
-    )
-    EXPORT_AVAILABLE = True
-except ImportError as exc:
-    EXPORT_AVAILABLE = False
-    print(f"Ostrzeżenie: Moduł eksportu CSV niedostępny: {exc}", file=sys.stderr)
+    print(f"Ostrzeżenie: Wykresy niedostępne: {exc}", file=sys.stderr)
 
 
 class ToolTip:
@@ -174,17 +142,42 @@ class BaseTab(ttk.Frame):
     def show_info(self, message: str) -> None:
         messagebox.showinfo("Info", message)
 
-    def run_in_thread(self, target, on_complete=None) -> None:
-        """Uruchamia funkcję w wątku, by nie blokować GUI."""
-        def wrapper() -> None:
-            try:
-                result = target()
-                if on_complete:
-                    self.after(0, lambda: on_complete(result))
-            except Exception as exc:  # noqa: BLE001
-                self.after(0, lambda: self.show_error(str(exc)))
-        thread = threading.Thread(target=wrapper, daemon=True)
-        thread.start()
+    def _pick_file(self, entry: ttk.Entry, filetypes: list[tuple[str, str]]) -> None:
+        path = filedialog.askopenfilename(filetypes=filetypes)
+        if path:
+            entry.delete(0, tk.END)
+            entry.insert(0, path)
+
+    def _refresh_discovery(self) -> None:
+        """Wykrywa lata i kategorie w pliku XLSX i wypełnia filtry."""
+        try:
+            xlsx_path = Path(self.xlsx_entry.get())
+            if not xlsx_path.is_file():
+                self.show_error(f"Nie znaleziono pliku: {xlsx_path}")
+                return
+            df = load_xlsx_data(xlsx_path)
+            self.available_years = list_available_years_xlsx(df)
+            self.category_combo["values"] = list_available_categories_for_years_xlsx(df)
+            self.status_label.config(
+                text=f"Dostępne lata: {', '.join(map(str, self.available_years))}"
+            )
+            if self.available_years:
+                self.years_var.set(str(self.available_years[0]))
+            else:
+                self.years_var.set("all")
+        except Exception as exc:  # noqa: BLE001
+            self.show_error(str(exc))
+
+    def _parse_years(self) -> list[int]:
+        """Lata z pola tekstowego; puste = wszystkie. ValueError dla złych lat."""
+        return parse_years_text(self.years_var.get() or "all", self.available_years)
+
+    def _parse_classes(self) -> list[str] | None:
+        """Klasy z pola tekstowego; puste albo 'all' = wszystkie (None)."""
+        text = self.classes_var.get().strip()
+        if text.lower() in {"", "all", "wszystkie", "*"}:
+            return None
+        return [c.strip().upper() for c in text.replace(";", ",").split(",") if c.strip()]
 
 
 class RankingTab(BaseTab):
@@ -193,8 +186,6 @@ class RankingTab(BaseTab):
     def __init__(self, parent: tk.Widget, project_dir: Path) -> None:
         super().__init__(parent, project_dir)
         self.available_years: list[int] = []
-        self.available_categories: list[str] = []
-        self.available_classes: list[str] = []
         self._build_widgets()
 
     def _build_widgets(self) -> None:
@@ -237,7 +228,6 @@ class RankingTab(BaseTab):
         self.category_var = tk.StringVar()
         self.category_combo = ttk.Combobox(cat_row, textvariable=self.category_var, width=20)
         self.category_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.category_combo.bind("<<ComboboxSelected>>", self._on_category_change)
 
         # Classes
         class_row = ttk.Frame(filters_frame)
@@ -279,82 +269,14 @@ class RankingTab(BaseTab):
         self.last_result = None
         self._refresh_discovery()
 
-    def _pick_file(self, entry: ttk.Entry, filetypes: list[tuple[str, str]]) -> None:
-        path = filedialog.askopenfilename(filetypes=filetypes)
-        if path:
-            entry.delete(0, tk.END)
-            entry.insert(0, path)
-
     def _select_all_years(self) -> None:
         self.years_var.set("all")
 
-    def _refresh_discovery(self) -> None:
-        try:
-            xlsx_path = Path(self.xlsx_entry.get())
-            if not xlsx_path.is_file():
-                self.show_error(f"Nie znaleziono pliku: {xlsx_path}")
-                return
-            df = load_xlsx_data(xlsx_path)
-            self.available_years = list_available_years_xlsx(df)
-            self.available_categories = []
-            self.available_classes = []
-
-            self.status_label.config(
-                text=f"Dostępne lata: {', '.join(map(str, self.available_years))}"
-            )
-            if self.available_years:
-                self.years_var.set(str(self.available_years[0]))
-            else:
-                self.years_var.set("all")
-
-
-        except Exception as exc:  # noqa: BLE001
-            self.show_error(str(exc))
-
-    def _parse_years(self) -> list[int]:
-        text = self.years_var.get().strip().lower()
-        if text in {"", "all", "wszystkie", "*"}:
-            return list(self.available_years)
-        years: list[int] = []
-        for chunk in text.replace(";", ",").split(","):
-            part = chunk.strip()
-            if not part:
-                continue
-            if "-" in part:
-                start, end = part.split("-", 1)
-                years.extend(range(int(start), int(end) + 1))
-            else:
-                years.append(int(part))
-        return sorted(set(years))
-
-    def _on_category_change(self, _event=None) -> None:
-        category = self.category_var.get().strip().upper()
-        if not category or not self.available_years:
-            return
-        try:
-            df = load_xlsx_data(Path(self.xlsx_entry.get()))
-            years = self._parse_years()
-            self.available_classes = list_available_classes_for_category_and_years_xlsx(
-                df, category, years
-            )
-            self.classes_var.set("")
-        except Exception as exc:  # noqa: BLE001
-            self.show_error(str(exc))
-
-    def _get_xlsx_categories(self) -> list[str]:
-        df = load_xlsx_data(Path(self.xlsx_entry.get()))
-        years = self._parse_years()
-        return list_available_categories_for_years_xlsx(df, years)
-
     def _calculate_ranking(self) -> None:
-        years = self._parse_years()
         category = self.category_var.get().strip().upper() or None
-        classes_text = self.classes_var.get().strip().lower()
-        classes = None
-        if classes_text and classes_text not in {"all", "wszystkie", "*"}:
-            classes = [c.strip().upper() for c in classes_text.replace(";", ",").split(",") if c.strip()]
-
         try:
+            years = self._parse_years()
+            classes = self._parse_classes()
             if not category:
                 self.show_error("Wybierz kategorię.")
                 return
@@ -400,11 +322,6 @@ class ExportCSVTab(BaseTab):
     def __init__(self, parent: tk.Widget, project_dir: Path) -> None:
         super().__init__(parent, project_dir)
         self.available_years: list[int] = []
-        self.available_categories: list[str] = []
-        self.available_classes: list[str] = []
-        if not EXPORT_AVAILABLE:
-            ttk.Label(self, text="Moduł eksportu CSV niedostępny.").pack(padx=20, pady=20)
-            return
         self._build_widgets()
 
     def _build_widgets(self) -> None:
@@ -502,12 +419,6 @@ class ExportCSVTab(BaseTab):
 
         self._refresh_discovery()
 
-    def _pick_file(self, entry: ttk.Entry, filetypes: list[tuple[str, str]]) -> None:
-        path = filedialog.askopenfilename(filetypes=filetypes)
-        if path:
-            entry.delete(0, tk.END)
-            entry.insert(0, path)
-
     def _pick_output(self) -> None:
         path = filedialog.asksaveasfilename(
             defaultextension=".csv",
@@ -518,51 +429,8 @@ class ExportCSVTab(BaseTab):
             self.output_entry.delete(0, tk.END)
             self.output_entry.insert(0, path)
 
-    def _refresh_discovery(self) -> None:
-        try:
-            xlsx_path = Path(self.xlsx_entry.get())
-            if not xlsx_path.is_file():
-                self.show_error(f"Nie znaleziono pliku: {xlsx_path}")
-                return
-            df = load_xlsx_data(xlsx_path)
-            self.available_years = list_available_years_xlsx(df)
-            self.available_categories = []
-
-            self.status_label.config(
-                text=f"Dostępne lata: {', '.join(map(str, self.available_years))}"
-            )
-            if self.available_years:
-                self.years_var.set(str(self.available_years[0]))
-            else:
-                self.years_var.set("all")
-
-        except Exception as exc:  # noqa: BLE001
-            self.show_error(str(exc))
-
-    def _parse_years(self) -> list[int]:
-        text = self.years_var.get().strip().lower()
-        if text in {"", "all", "wszystkie", "*"}:
-            return list(self.available_years)
-        years: list[int] = []
-        for chunk in text.replace(";", ",").split(","):
-            part = chunk.strip()
-            if not part:
-                continue
-            if "-" in part:
-                start, end = part.split("-", 1)
-                years.extend(range(int(start), int(end) + 1))
-            else:
-                years.append(int(part))
-        return sorted(set(years))
-
     def _export_csv(self) -> None:
-        years = self._parse_years()
         category = self.category_var.get().strip().upper() or None
-        classes_text = self.classes_var.get().strip().lower()
-        classes = None
-        if classes_text and classes_text not in {"all", "wszystkie", "*"}:
-            classes = [c.strip().upper() for c in classes_text.replace(";", ",").split(",") if c.strip()]
-
         output_path = Path(self.output_entry.get())
         delimiter = self.delimiter_var.get()
 
@@ -570,6 +438,8 @@ class ExportCSVTab(BaseTab):
             output_path.parent.mkdir(parents=True, exist_ok=True)
 
         try:
+            years = self._parse_years()
+            classes = self._parse_classes()
             if not category:
                 self.show_error("Wybierz kategorię.")
                 return
@@ -601,8 +471,6 @@ class ChartsTab(BaseTab):
     def __init__(self, parent: tk.Widget, project_dir: Path) -> None:
         super().__init__(parent, project_dir)
         self.available_years: list[int] = []
-        self.available_categories: list[str] = []
-        self.available_classes: list[str] = []
         self.progress_rows: list[dict[str, str]] = []
         if not PLOT_AVAILABLE:
             ttk.Label(self, text="Moduł wykresów niedostępny.").pack(padx=20, pady=20)
@@ -717,12 +585,6 @@ class ChartsTab(BaseTab):
 
         self._refresh_discovery()
 
-    def _pick_file(self, entry: ttk.Entry, filetypes: list[tuple[str, str]]) -> None:
-        path = filedialog.askopenfilename(filetypes=filetypes)
-        if path:
-            entry.delete(0, tk.END)
-            entry.insert(0, path)
-
     def _pick_output(self) -> None:
         path = filedialog.asksaveasfilename(
             defaultextension=".png",
@@ -733,52 +595,11 @@ class ChartsTab(BaseTab):
             self.output_entry.delete(0, tk.END)
             self.output_entry.insert(0, path)
 
-    def _refresh_discovery(self) -> None:
-        try:
-            xlsx_path = Path(self.xlsx_entry.get())
-            if not xlsx_path.is_file():
-                self.show_error(f"Nie znaleziono pliku: {xlsx_path}")
-                return
-            df = load_xlsx_data(xlsx_path)
-            self.available_years = list_available_years_xlsx(df)
-            self.available_categories = []
-
-            self.status_label.config(
-                text=f"Dostępne lata: {', '.join(map(str, self.available_years))}"
-            )
-            if self.available_years:
-                self.years_var.set(str(self.available_years[0]))
-            else:
-                self.years_var.set("all")
-
-        except Exception as exc:  # noqa: BLE001
-            self.show_error(str(exc))
-
-    def _parse_years(self) -> list[int]:
-        text = self.years_var.get().strip().lower()
-        if text in {"", "all", "wszystkie", "*"}:
-            return list(self.available_years)
-        years: list[int] = []
-        for chunk in text.replace(";", ",").split(","):
-            part = chunk.strip()
-            if not part:
-                continue
-            if "-" in part:
-                start, end = part.split("-", 1)
-                years.extend(range(int(start), int(end) + 1))
-            else:
-                years.append(int(part))
-        return sorted(set(years))
-
     def _load_pairs(self) -> None:
-        years = self._parse_years()
         category = self.category_var.get().strip().upper() or None
-        classes_text = self.classes_var.get().strip().lower()
-        classes = None
-        if classes_text and classes_text not in {"all", "wszystkie", "*"}:
-            classes = [c.strip().upper() for c in classes_text.replace(";", ",").split(",") if c.strip()]
-
         try:
+            years = self._parse_years()
+            classes = self._parse_classes()
             if not category:
                 self.show_error("Wybierz kategorię.")
                 return
@@ -833,16 +654,8 @@ class ChartsTab(BaseTab):
             pair_name = item_text.split(" | ")[0]
             selected_pairs.append(pair_name)
 
-        save_plot = self.save_plot_var.get()
-        output_path = None
-        if save_plot:
-            output_path = Path(self.output_entry.get())
-            if not output_path.parent.exists():
-                output_path.parent.mkdir(parents=True, exist_ok=True)
-
-        source_path = Path(self.xlsx_entry.get())
-
-        def plot_task() -> None:
+        output_path = Path(self.output_entry.get()) if self.save_plot_var.get() else None
+        try:
             pair_series = resolve_pair_series(
                 rows=self.progress_rows,
                 pair_names=selected_pairs,
@@ -850,174 +663,39 @@ class ChartsTab(BaseTab):
                 dancer_1=None,
                 dancer_2=None,
             )
-            # Create the figure data
-            from new_pair_progress_plot import (
-                build_tournament_axis,
-                format_tournament_label,
-                tournament_key,
-                load_class_thresholds,
-                parse_number,
-                sorted_pair_rows,
+            # Figure bez pyplot: nie miesza się z pętlą zdarzeń Tk.
+            fig = Figure()
+            draw_pair_progress(
+                fig,
+                pair_series,
+                Path(self.xlsx_entry.get()),
+                self.project_dir / "config.txt",
             )
-            from pathlib import Path
-
-            x_by_key, labels = build_tournament_axis(pair_series)
-
-            sns.set_theme(style="whitegrid", context="notebook")
-            width = min(max(10.0, len(labels) * 1.05), 28.0)
-            fig, ax = plt.subplots(figsize=(width, 6.5))
-
-            all_y: list[float] = []
-            for _, ordered_rows in pair_series:
-                all_y.extend([parse_number(row["punkty_po"]) for row in ordered_rows])
-
-            if all_y:
-                thresholds = load_class_thresholds(self.project_dir / "config.txt")
-                threshold_values = [value for _, value in thresholds]
-                visible_values = all_y + threshold_values
-                min_value = min(visible_values)
-                max_value = max(visible_values)
-                margin = max(35.0, (max_value - min_value) * 0.06)
-                ax.set_ylim(min_value - margin, max_value + margin)
-
-                for class_name, value in thresholds:
-                    ax.axhline(
-                        y=value,
-                        color="#9aa4ad",
-                        linestyle="--",
-                        linewidth=1.1,
-                        alpha=0.75,
-                        zorder=1,
-                    )
-                    ax.text(
-                        x=0.01,
-                        y=value,
-                        s=f"Klasa {class_name}: {value:.0f}",
-                        color="#4b5563",
-                        fontsize=8.5,
-                        fontweight="semibold",
-                        va="bottom",
-                        ha="left",
-                        transform=ax.get_yaxis_transform(),
-                        zorder=2,
-                    )
-
-            palette = sns.color_palette(
-                "tab10" if len(pair_series) <= 10 else "husl",
-                n_colors=len(pair_series),
-            )
-
-            for series_index, (pair_name, ordered_rows) in enumerate(pair_series):
-                x_values = [x_by_key[tournament_key(row)] for row in ordered_rows]
-                y_values = [parse_number(row["punkty_po"]) for row in ordered_rows]
-
-                sns.lineplot(
-                    x=x_values,
-                    y=y_values,
-                    marker="o",
-                    linewidth=2.4,
-                    markersize=7,
-                    label=pair_name,
-                    color=palette[series_index],
-                    ax=ax,
-                )
-
-                if len(pair_series) == 1:
-                    for x_value, y_value, row in zip(x_values, y_values, ordered_rows):
-                        ax.annotate(
-                            f"{y_value:.0f}",
-                            (x_value, y_value),
-                            textcoords="offset points",
-                            xytext=(0, 8),
-                            ha="center",
-                            fontsize=8,
-                        )
-                        ax.annotate(
-                            f"#{row['lokata']}",
-                            (x_value, y_value),
-                            textcoords="offset points",
-                            xytext=(0, -14),
-                            ha="center",
-                            fontsize=8,
-                            color="dimgray",
-                        )
-                else:
-                    last_x = x_values[-1]
-                    last_y = y_values[-1]
-                    ax.annotate(
-                        f"{last_y:.0f}",
-                        (last_x, last_y),
-                        textcoords="offset points",
-                        xytext=(7, 0),
-                        ha="left",
-                        va="center",
-                        fontsize=8,
-                        color=palette[series_index],
-                    )
-
-            if len(pair_series) == 1:
-                chart_title = f"Historia rankingu ELO: {pair_series[0][0]}"
-            else:
-                chart_title = "Historia rankingu ELO wybranych par"
-
-            ax.set_title(chart_title, pad=18)
-            ax.set_xlabel("Turnieje chronologicznie")
-            ax.set_ylabel("Ranking ELO")
-            ax.set_xticks(list(range(1, len(labels) + 1)))
-            ax.set_xticklabels(labels, rotation=45, ha="right")
-            ax.margins(x=0.03)
-
-            if len(pair_series) > 1:
-                ax.legend(title="Pary", loc="upper left", bbox_to_anchor=(1.01, 1))
-            else:
-                legend = ax.get_legend()
-                if legend:
-                    legend.remove()
-
-            fig.text(
-                0.01,
-                0.01,
-                f"Źródło: {source_path.name} | punkty po występie",
-                fontsize=8,
-                color="dimgray",
-            )
-            right_margin = 0.78 if len(pair_series) > 1 else 1
-            fig.tight_layout(rect=(0, 0.03, right_margin, 1))
-
-            # Save if requested
             if output_path:
                 output_path.parent.mkdir(parents=True, exist_ok=True)
                 fig.savefig(output_path, dpi=160, bbox_inches="tight")
+        except Exception as exc:  # noqa: BLE001
+            self.show_error(str(exc))
+            return
 
-            return fig
-
-        def on_done(fig) -> None:
+        if self.show_plot_var.get():
             self._show_chart_window(fig, selected_pairs)
-            self.status_label.config(text="Wykres wygenerowany.")
-
-        self.run_in_thread(plot_task, on_done)
+        self.status_label.config(
+            text=f"Zapisano wykres: {output_path}" if output_path else "Wykres wygenerowany."
+        )
 
     def _show_chart_window(self, fig, pair_names: list[str]) -> None:
-        """Display the matplotlib figure in a new tkinter window."""
+        """Pokazuje wykres matplotlib w nowym oknie tkinter."""
         chart_window = tk.Toplevel(self)
         chart_window.title(f"Wykres ELO: {', '.join(pair_names[:2])}{'...' if len(pair_names) > 2 else ''}")
         chart_window.geometry("1000x700")
 
         canvas = FigureCanvasTkAgg(fig, master=chart_window)
         canvas.draw()
-        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
-
-        # Add toolbar
         toolbar = NavigationToolbar2Tk(canvas, chart_window)
         toolbar.update()
         toolbar.pack(side=tk.BOTTOM, fill=tk.X)
-
-        # Handle window close
-        def on_close():
-            plt.close(fig)
-            chart_window.destroy()
-
-        chart_window.protocol("WM_DELETE_WINDOW", on_close)
+        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
 
 
 class RankingApp:
