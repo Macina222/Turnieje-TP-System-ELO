@@ -14,7 +14,10 @@ import tempfile
 from pathlib import Path
 from typing import Iterable
 
+import pandas as pd
+
 from new_ranking_service import (
+    NewTournamentProgressRow,
     build_new_progress_export,
     load_ranking_config,
     split_pair_name,
@@ -24,11 +27,6 @@ from new_ranking_service import (
 def normalize_text(value: str) -> str:
     """Normalizuje tekst do porównań odpornych na wielokrotne spacje."""
     return re.sub(r"\s+", " ", value.strip()).casefold()
-
-
-def parse_number(value: str) -> float:
-    """Parsuje liczbę z kropką albo przecinkiem dziesiętnym."""
-    return float(value.strip().replace(",", "."))
 
 
 def prepare_matplotlib_config_dir() -> None:
@@ -45,60 +43,35 @@ def build_progress_rows(
     years: list[int],
     category: str | None,
     classes: list[str] | None,
-) -> list[dict[str, str]]:
-    """Buduje słownikowe wiersze historii punktów z arkusza xlsx."""
+    df: pd.DataFrame | None = None,
+) -> list[NewTournamentProgressRow]:
+    """Historia punktów w kolejności wyliczeń ELO; ``df`` pomija odczyt pliku."""
     result = build_new_progress_export(
         file_path=xlsx_path,
         years=years,
         category=category,
         classes=classes,
+        df=df,
     )
-    rows: list[dict[str, str]] = []
-    for row_order, row in enumerate(result.rows, start=1):
-        dancer_1, dancer_2 = split_pair_name(row.pair_name)
-        rows.append({
-            "rok": str(row.year),
-            "kolejnosc_turnieju": str(row.tournament_order),
-            "kod_turnieju": row.tournament_code,
-            "turniej": row.tournament_name,
-            "kategoria_bazowa": row.category,
-            "podkategoria": row.exact_category,
-            "klasa": row.klasa,
-            "lokata": str(row.place),
+    if not result.rows:
+        raise ValueError("Brak wierszy historii dla wybranych filtrów.")
+    return list(result.rows)
+
+
+def unique_pairs(rows: Iterable[NewTournamentProgressRow]) -> list[dict]:
+    """Zwraca unikalne pary (po pair_id) wraz z liczbą występów."""
+    pairs: dict[str, dict] = {}
+    for row in rows:
+        pair_info = pairs.setdefault(row.pair_id, {
             "pair_id": row.pair_id,
             "para": row.pair_name,
-            "tancerz_1": dancer_1,
-            "tancerz_2": dancer_2,
-            "punkty_przed": f"{row.points_before:.2f}",
-            "punkty_po": f"{row.points_after:.2f}",
-            "roznica_punktow": f"{row.points_delta:.2f}",
-            "_row_order": str(row_order),
+            "wystepy": 0,
+            "pierwszy": row.tournament_order,
+            "ostatni": row.tournament_order,
         })
-
-    if not rows:
-        raise ValueError("Brak wierszy historii dla wybranych filtrów.")
-    return rows
-
-
-def unique_pairs(rows: Iterable[dict[str, str]]) -> list[dict[str, str]]:
-    """Zwraca unikalne pary wraz z liczbą występów."""
-    pairs: dict[str, dict[str, str]] = {}
-    for row in rows:
-        key = row["pair_id"] or normalize_text(row["para"])
-        if key not in pairs:
-            pairs[key] = {
-                "pair_id": row["pair_id"],
-                "para": row["para"],
-                "wystepy": "0",
-                "pierwszy": row["kolejnosc_turnieju"],
-                "ostatni": row["kolejnosc_turnieju"],
-            }
-        pair_info = pairs[key]
-        pair_info["wystepy"] = str(int(pair_info["wystepy"]) + 1)
-        if int(row["kolejnosc_turnieju"]) < int(pair_info["pierwszy"]):
-            pair_info["pierwszy"] = row["kolejnosc_turnieju"]
-        if int(row["kolejnosc_turnieju"]) > int(pair_info["ostatni"]):
-            pair_info["ostatni"] = row["kolejnosc_turnieju"]
+        pair_info["wystepy"] += 1
+        pair_info["pierwszy"] = min(pair_info["pierwszy"], row.tournament_order)
+        pair_info["ostatni"] = max(pair_info["ostatni"], row.tournament_order)
 
     return sorted(
         pairs.values(),
@@ -111,9 +84,9 @@ def unique_pairs(rows: Iterable[dict[str, str]]) -> list[dict[str, str]]:
 
 
 def filter_pair_catalog(
-    pairs: Iterable[dict[str, str]],
+    pairs: Iterable[dict],
     search_text: str | None,
-) -> list[dict[str, str]]:
+) -> list[dict]:
     """Filtruje katalog par po fragmencie nazwy albo pair_id."""
     if not search_text:
         return list(pairs)
@@ -126,11 +99,11 @@ def filter_pair_catalog(
     ]
 
 
-def print_pairs(pairs: Iterable[dict[str, str]], limit: int) -> None:
+def print_pairs(pairs: Iterable[dict], limit: int) -> None:
     """Wypisuje dostępne pary w formacie przydatnym do argumentów CLI."""
     for index, pair in enumerate(pairs, start=1):
         if index > limit:
-            print(f"... pominięto kolejne pozycje; zwiększ --limit, aby zobaczyć więcej.")
+            print("... pominięto kolejne pozycje; zwiększ --limit, aby zobaczyć więcej.")
             break
         print(
             f"{index:>3}. [{pair['pair_id']}] {pair['para']} "
@@ -140,21 +113,21 @@ def print_pairs(pairs: Iterable[dict[str, str]], limit: int) -> None:
 
 
 def pair_rows_by_name(
-    rows: Iterable[dict[str, str]],
+    rows: Iterable[NewTournamentProgressRow],
     pair_name: str,
-) -> list[dict[str, str]]:
+) -> list[NewTournamentProgressRow]:
     """Wyszukuje parę po pełnej nazwie; przy braku wyniku dopuszcza fragment."""
     normalized_pair = normalize_text(pair_name)
     exact_matches = [
-        row for row in rows if normalize_text(row["para"]) == normalized_pair
+        row for row in rows if normalize_text(row.pair_name) == normalized_pair
     ]
     if exact_matches:
         return exact_matches
 
     partial_matches = [
-        row for row in rows if normalized_pair in normalize_text(row["para"])
+        row for row in rows if normalized_pair in normalize_text(row.pair_name)
     ]
-    matched_pairs = sorted({row["para"] for row in partial_matches})
+    matched_pairs = sorted({row.pair_name for row in partial_matches})
     if len(matched_pairs) > 1:
         candidates = "\n".join(f"- {pair}" for pair in matched_pairs[:20])
         raise ValueError(
@@ -164,63 +137,65 @@ def pair_rows_by_name(
 
 
 def pair_rows_by_id(
-    rows: Iterable[dict[str, str]],
+    rows: Iterable[NewTournamentProgressRow],
     pair_id: str,
-) -> list[dict[str, str]]:
+) -> list[NewTournamentProgressRow]:
     """Wyszukuje parę po pair_id z arkusza."""
     normalized_pair_id = pair_id.strip()
-    return [row for row in rows if row["pair_id"] == normalized_pair_id]
+    return [row for row in rows if row.pair_id == normalized_pair_id]
 
 
 def pair_rows_by_dancers(
-    rows: Iterable[dict[str, str]],
+    rows: Iterable[NewTournamentProgressRow],
     dancer_1: str,
     dancer_2: str,
-) -> list[dict[str, str]]:
+) -> list[NewTournamentProgressRow]:
     """Wyszukuje parę po dwóch tancerzach, niezależnie od kolejności."""
     requested = {normalize_text(dancer_1), normalize_text(dancer_2)}
     return [
         row
         for row in rows
-        if {normalize_text(row["tancerz_1"]), normalize_text(row["tancerz_2"])}
+        if {normalize_text(name) for name in split_pair_name(row.pair_name)}
         == requested
     ]
 
 
-def sorted_pair_rows(rows: Iterable[dict[str, str]]) -> list[dict[str, str]]:
-    """Sortuje występy zgodnie z kolejnością wyliczeń ELO."""
-    return sorted(rows, key=lambda row: int(row.get("_row_order", "0") or 0))
-
-
 def add_pair_selection(
-    selections: list[tuple[str, list[dict[str, str]]]],
+    selections: list[tuple[str, list[NewTournamentProgressRow]]],
     selected_keys: set[str],
-    pair_rows: list[dict[str, str]],
+    pair_rows: list[NewTournamentProgressRow],
     selector_label: str,
 ) -> None:
     """Dodaje parę do listy serii, walidując brak wyników i duplikaty."""
     if not pair_rows:
         raise ValueError(f"Nie znaleziono występów pary: {selector_label}")
 
-    ordered_rows = sorted_pair_rows(pair_rows)
-    pair_name = ordered_rows[0]["para"]
-    pair_key = ordered_rows[0]["pair_id"] or normalize_text(pair_name)
+    # Ta sama nazwa bywa pod kilkoma pair_id: nie sklejamy ich w jedną serię.
+    pair_ids = sorted({row.pair_id for row in pair_rows})
+    if len(pair_ids) > 1:
+        raise ValueError(
+            f"{selector_label!r} pasuje do kilku par (pair_id: "
+            f"{', '.join(pair_ids)}). Użyj --pair-id."
+        )
+
+    # Wiersze są już w kolejności wyliczeń ELO.
+    pair_key = pair_rows[0].pair_id
     if pair_key in selected_keys:
         return
 
     selected_keys.add(pair_key)
-    selections.append((pair_name, ordered_rows))
+    selections.append((pair_rows[0].pair_name, pair_rows))
 
 
 def resolve_pair_series(
-    rows: list[dict[str, str]],
+    rows: list[NewTournamentProgressRow],
     pair_names: Iterable[str],
     pair_ids: Iterable[str],
     dancer_1: str | None,
     dancer_2: str | None,
-) -> list[tuple[str, list[dict[str, str]]]]:
+) -> list[tuple[str, list[NewTournamentProgressRow]]]:
     """Zamienia wybór z CLI na serie danych gotowe do wykresu."""
-    selections: list[tuple[str, list[dict[str, str]]]] = []
+    selections: list[tuple[str, list[NewTournamentProgressRow]]] = []
     selected_keys: set[str] = set()
 
     for pair_id in pair_ids:
@@ -252,39 +227,23 @@ def resolve_pair_series(
     return selections
 
 
-def tournament_key(row: dict[str, str]) -> str:
-    """Zwraca stabilny klucz turnieju/kategorii dla wspólnej osi X."""
-    return "|".join([
-        row["kolejnosc_turnieju"],
-        row["rok"],
-        row["kod_turnieju"],
-        row["podkategoria"],
-    ])
-
-
-def format_tournament_label(row: dict[str, str]) -> str:
-    """Buduje etykietę osi X dla pojedynczego występu."""
-    return f"{row['rok']}\n{row['turniej']} ({row['podkategoria']})"
-
-
 def build_tournament_axis(
-    pair_series: list[tuple[str, list[dict[str, str]]]],
-) -> tuple[dict[str, int], list[str]]:
-    """Buduje wspólną oś X z sumy występów wybranych par."""
-    tournaments: dict[str, dict[str, str]] = {}
+    pair_series: list[tuple[str, list[NewTournamentProgressRow]]],
+) -> tuple[dict[int, int], list[str]]:
+    """Wspólna oś X: turnieje (tournament_order) z występów wybranych par."""
+    tournaments: dict[int, NewTournamentProgressRow] = {}
     for _, rows in pair_series:
-        for row in sorted_pair_rows(rows):
-            key = tournament_key(row)
-            if key not in tournaments:
-                tournaments[key] = row
+        for row in rows:
+            tournaments.setdefault(row.tournament_order, row)
 
-    ordered_keys = sorted(
-        tournaments,
-        key=lambda key: int(tournaments[key].get("_row_order", "0") or 0),
-    )
-    x_by_key = {key: index for index, key in enumerate(ordered_keys, start=1)}
-    labels = [format_tournament_label(tournaments[key]) for key in ordered_keys]
-    return x_by_key, labels
+    ordered = sorted(tournaments)
+    x_by_order = {order: index for index, order in enumerate(ordered, start=1)}
+    labels = [
+        f"{tournaments[order].year}\n{tournaments[order].tournament_name} "
+        f"({tournaments[order].exact_category})"
+        for order in ordered
+    ]
+    return x_by_order, labels
 
 
 def class_thresholds(config_path: Path) -> list[tuple[str, float]]:
@@ -298,7 +257,7 @@ def class_thresholds(config_path: Path) -> list[tuple[str, float]]:
 
 def draw_pair_progress(
     fig,
-    pair_series: list[tuple[str, list[dict[str, str]]]],
+    pair_series: list[tuple[str, list[NewTournamentProgressRow]]],
     source_path: Path,
     config_path: Path,
     title: str | None = None,
@@ -317,7 +276,7 @@ def draw_pair_progress(
 
     all_y: list[float] = []
     for _, ordered_rows in pair_series:
-        all_y.extend([parse_number(row["punkty_po"]) for row in ordered_rows])
+        all_y.extend(row.points_after for row in ordered_rows)
 
     if all_y:
         thresholds = class_thresholds(config_path)
@@ -353,8 +312,8 @@ def draw_pair_progress(
     palette = [cmap(index % cmap.N) for index in range(len(pair_series))]
 
     for series_index, (pair_name, ordered_rows) in enumerate(pair_series):
-        x_values = [x_by_key[tournament_key(row)] for row in ordered_rows]
-        y_values = [parse_number(row["punkty_po"]) for row in ordered_rows]
+        x_values = [x_by_key[row.tournament_order] for row in ordered_rows]
+        y_values = [row.points_after for row in ordered_rows]
 
         ax.plot(
             x_values,
@@ -377,7 +336,7 @@ def draw_pair_progress(
                     fontsize=8,
                 )
                 ax.annotate(
-                    f"#{row['lokata']}",
+                    f"#{row.place}",
                     (x_value, y_value),
                     textcoords="offset points",
                     xytext=(0, -14),
@@ -426,7 +385,7 @@ def draw_pair_progress(
 
 
 def plot_pair_progress(
-    pair_series: list[tuple[str, list[dict[str, str]]]],
+    pair_series: list[tuple[str, list[NewTournamentProgressRow]]],
     source_path: Path,
     config_path: Path,
     output_path: Path | None,

@@ -536,7 +536,8 @@ def _process_tournaments(
                 elos[key] = get_default_elo_for_class(
                     klasa, config.class_default_elos
                 )
-                pair_classes[key] = klasa
+            # Ostatnia klasa pary — po awansie raport pokazuje aktualną.
+            pair_classes[key] = klasa
 
             points_before_list.append(elos[key])
             lista_do_kalkulatora.append({
@@ -685,13 +686,15 @@ def build_new_progress_export(
     category: str | None = None,
     classes: Iterable[str] | None = None,
     config_path: str | Path | None = None,
+    df: pd.DataFrame | None = None,
 ) -> NewProgressExportResult:
     """
     Buduje historię zmian punktów par po każdym turnieju.
 
-    Wynik służy do eksportu CSV i do wykresów.
+    Wynik służy do eksportu CSV i do wykresów. ``df`` pomija ponowny odczyt pliku.
     """
-    df = load_xlsx_data(file_path)
+    if df is None:
+        df = load_xlsx_data(file_path)
     config = load_ranking_config(config_path or DEFAULT_CONFIG_PATH)
 
     selected_years = (
@@ -730,20 +733,6 @@ def build_new_progress_export(
 # ---------------------------------------------------------------------------
 # Zapis do CSV
 # ---------------------------------------------------------------------------
-
-def build_default_new_progress_filename(result: NewProgressExportResult) -> str:
-    """Tworzy domyślną nazwę pliku CSV z kategorii, klas i zakresu lat."""
-    if result.included_classes:
-        classes_part = "_".join(
-            _class_for_filename(klasa) for klasa in result.included_classes
-        )
-    else:
-        classes_part = "wszystkie"
-
-    years_part = _format_years_for_filename(result.years)
-
-    return f"progress_new_{result.category.lower()}_{classes_part}_{years_part}.csv"
-
 
 def build_default_new_output_filename(result: NewRankingBuildResult) -> str:
     """Tworzy domyślną nazwę pliku raportu rankingu."""
@@ -839,8 +828,6 @@ def format_new_ranking_report(result: NewRankingBuildResult) -> str:
         f"Przetworzone turnieje: {result.tournaments_processed}",
         f"Uwzględnione kategorie: "
         + (", ".join(result.included_categories) if result.included_categories else "brak"),
-        "",
-        "Raport wygenerowany z: data_new.xlsx",
         "",
         header,
         separator,
@@ -1107,10 +1094,10 @@ def run_cli_interactive(project_dir: Path, xlsx_path: Path) -> int:
     selected_classes = prompt_for_classes(available_classes)
 
     result = build_new_ranking(
-        file_path=xlsx_path,
         years=selected_years,
         category=selected_category,
         classes=selected_classes,
+        df=df,
     )
     report = format_new_ranking_report(result)
 
@@ -1187,10 +1174,10 @@ def run_cli_from_args(args: argparse.Namespace, project_dir: Path) -> int:
     selected_classes = parse_class_arguments(args.classes, available_classes)
 
     result = build_new_ranking(
-        file_path=xlsx_path,
         years=selected_years,
         category=selected_category,
         classes=selected_classes,
+        df=df,
     )
     report = format_new_ranking_report(result)
     print(report)

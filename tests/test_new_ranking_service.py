@@ -13,6 +13,7 @@ from new_ranking_service import (
     list_available_years_xlsx,
     load_xlsx_data,
 )
+from new_pair_progress_plot import resolve_pair_series
 
 
 def write_config(path: Path) -> None:
@@ -127,6 +128,20 @@ class NewRankingServiceTests(unittest.TestCase):
             self.assertEqual(result.tournaments_processed, 1)
             self.assertEqual([entry.pair_id for entry in result.ranking], ["2", "1"])
 
+    def test_build_new_ranking_shows_latest_class(self) -> None:
+        # Pary tańczą VA w 2024, potem VB w 2025: raport ma pokazać klasę B.
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            xlsx_path, config_path = create_sample_files(Path(raw_tmp))
+
+            result = build_new_ranking(
+                file_path=xlsx_path,
+                years=[2024, 2025],
+                category="V",
+                config_path=config_path,
+            )
+
+            self.assertEqual({entry.klasa for entry in result.ranking}, {"B"})
+
     def test_build_new_progress_export_tracks_before_and_after_points(self) -> None:
         with tempfile.TemporaryDirectory() as raw_tmp:
             xlsx_path, config_path = create_sample_files(Path(raw_tmp))
@@ -144,6 +159,37 @@ class NewRankingServiceTests(unittest.TestCase):
             winning_row = next(row for row in result.rows if row.pair_id == "2")
             self.assertAlmostEqual(winning_row.points_before, 1000.0)
             self.assertGreater(winning_row.points_after, winning_row.points_before)
+
+    def test_progress_carries_elo_between_tournaments_oldest_first(self) -> None:
+        # W pliku T2 (2025) stoi przed T1 (2024): liczymy od T1 i przenosimy ELO.
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            xlsx_path, config_path = create_sample_files(Path(raw_tmp))
+
+            result = build_new_progress_export(
+                file_path=xlsx_path,
+                years=[2024, 2025],
+                category="V",
+                config_path=config_path,
+            )
+
+            pair_one = [row for row in result.rows if row.pair_id == "1"]
+            self.assertEqual([row.tournament_code for row in pair_one], ["T1", "T2"])
+            self.assertEqual([row.tournament_order for row in pair_one], [1, 2])
+            self.assertAlmostEqual(pair_one[1].points_before, pair_one[0].points_after)
+
+    def test_pair_name_shared_by_two_ids_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_tmp:
+            xlsx_path, config_path = create_sample_files(Path(raw_tmp))
+            df = load_xlsx_data(xlsx_path)
+            df.loc[df["pair id"] == 2, "pair"] = "PAIR ONE, DANCER A"
+            rows = list(build_new_progress_export(
+                years=[2024, 2025], category="V", config_path=config_path, df=df,
+            ).rows)
+
+            with self.assertRaisesRegex(ValueError, "--pair-id"):
+                resolve_pair_series(rows, ["PAIR ONE, DANCER A"], [], None, None)
+            series = resolve_pair_series(rows, [], ["2"], None, None)
+            self.assertEqual({row.pair_id for row in series[0][1]}, {"2"})
 
     def test_load_xlsx_data_rejects_missing_required_columns(self) -> None:
         with tempfile.TemporaryDirectory() as raw_tmp:

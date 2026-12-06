@@ -148,6 +148,54 @@ class BaseTab(ttk.Frame):
             entry.delete(0, tk.END)
             entry.insert(0, path)
 
+    def _build_source_and_filters(self) -> None:
+        """Wspólny formularz zakładek: plik XLSX oraz filtry lat, kategorii i klas."""
+        source_frame = ttk.Frame(self)
+        source_frame.pack(fill=tk.X, padx=10, pady=2)
+        self.xlsx_entry = self.make_labeled_entry(
+            source_frame,
+            "Plik XLSX:",
+            str(self.project_dir / "data_new.xlsx"),
+            tooltip="Ścieżka do pliku z danymi (data_new.xlsx)",
+        )[1]
+        ttk.Button(
+            source_frame,
+            text="Przeglądaj...",
+            command=lambda: self._pick_file(
+                self.xlsx_entry,
+                [("Excel files", "*.xlsx"), ("All files", "*.*")],
+            ),
+        ).pack(side=tk.LEFT, padx=4)
+
+        filters_frame = ttk.LabelFrame(self, text="Filtry", padding=10)
+        filters_frame.pack(fill=tk.X, padx=10, pady=5)
+
+        years_row = ttk.Frame(filters_frame)
+        years_row.pack(fill=tk.X, pady=2)
+        ttk.Label(years_row, text="Lata:", width=18).pack(side=tk.LEFT)
+        self.years_var = tk.StringVar()
+        years_entry = ttk.Entry(years_row, textvariable=self.years_var, width=40)
+        years_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ToolTip(years_entry, "Np. 2024,2025 albo 2021-2025 albo 'all'")
+        ttk.Button(
+            years_row, text="Wszystkie", command=lambda: self.years_var.set("all"),
+        ).pack(side=tk.LEFT, padx=4)
+
+        cat_row = ttk.Frame(filters_frame)
+        cat_row.pack(fill=tk.X, pady=2)
+        ttk.Label(cat_row, text="Kategoria:", width=18).pack(side=tk.LEFT)
+        self.category_var = tk.StringVar()
+        self.category_combo = ttk.Combobox(cat_row, textvariable=self.category_var, width=20)
+        self.category_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        class_row = ttk.Frame(filters_frame)
+        class_row.pack(fill=tk.X, pady=2)
+        ttk.Label(class_row, text="Klasy:", width=18).pack(side=tk.LEFT)
+        self.classes_var = tk.StringVar()
+        classes_entry = ttk.Entry(class_row, textvariable=self.classes_var, width=40)
+        classes_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ToolTip(classes_entry, "Np. B,A,S albo 'all' (puste = wszystkie)")
+
     def _refresh_discovery(self) -> None:
         """Wykrywa lata i kategorie w pliku XLSX i wypełnia filtry."""
         try:
@@ -189,54 +237,7 @@ class RankingTab(BaseTab):
         self._build_widgets()
 
     def _build_widgets(self) -> None:
-        # XLSX path
-        self.source_frame = ttk.Frame(self)
-        self.source_frame.pack(fill=tk.X, padx=10, pady=2)
-        self.xlsx_entry = self.make_labeled_entry(
-            self.source_frame,
-            "Plik XLSX:",
-            str(self.project_dir / "data_new.xlsx"),
-            tooltip="Ścieżka do pliku z danymi (data_new.xlsx)",
-        )[1]
-        ttk.Button(
-            self.source_frame,
-            text="Przeglądaj...",
-            command=lambda: self._pick_file(
-                self.xlsx_entry,
-                [("Excel files", "*.xlsx"), ("All files", "*.*")],
-            ),
-        ).pack(side=tk.LEFT, padx=4)
-
-        # Filters
-        filters_frame = ttk.LabelFrame(self, text="Filtry", padding=10)
-        filters_frame.pack(fill=tk.X, padx=10, pady=5)
-
-        # Years
-        years_row = ttk.Frame(filters_frame)
-        years_row.pack(fill=tk.X, pady=2)
-        ttk.Label(years_row, text="Lata:", width=18).pack(side=tk.LEFT)
-        self.years_var = tk.StringVar()
-        self.years_entry = ttk.Entry(years_row, textvariable=self.years_var, width=40)
-        self.years_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ToolTip(self.years_entry, "Np. 2024,2025 albo 2021-2025 albo 'all'")
-        ttk.Button(years_row, text="Wszystkie", command=self._select_all_years).pack(side=tk.LEFT, padx=4)
-
-        # Category
-        cat_row = ttk.Frame(filters_frame)
-        cat_row.pack(fill=tk.X, pady=2)
-        ttk.Label(cat_row, text="Kategoria:", width=18).pack(side=tk.LEFT)
-        self.category_var = tk.StringVar()
-        self.category_combo = ttk.Combobox(cat_row, textvariable=self.category_var, width=20)
-        self.category_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        # Classes
-        class_row = ttk.Frame(filters_frame)
-        class_row.pack(fill=tk.X, pady=2)
-        ttk.Label(class_row, text="Klasy:", width=18).pack(side=tk.LEFT)
-        self.classes_var = tk.StringVar()
-        self.classes_entry = ttk.Entry(class_row, textvariable=self.classes_var, width=40)
-        self.classes_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ToolTip(self.classes_entry, "Np. B,A,S albo 'all' (puste = wszystkie)")
+        self._build_source_and_filters()
 
         # Buttons
         btn_frame = ttk.Frame(self)
@@ -268,9 +269,6 @@ class RankingTab(BaseTab):
         # State
         self.last_result = None
         self._refresh_discovery()
-
-    def _select_all_years(self) -> None:
-        self.years_var.set("all")
 
     def _calculate_ranking(self) -> None:
         category = self.category_var.get().strip().upper() or None
@@ -325,52 +323,7 @@ class ExportCSVTab(BaseTab):
         self._build_widgets()
 
     def _build_widgets(self) -> None:
-        # XLSX path
-        self.source_frame = ttk.Frame(self)
-        self.source_frame.pack(fill=tk.X, padx=10, pady=2)
-        self.xlsx_entry = self.make_labeled_entry(
-            self.source_frame,
-            "Plik XLSX:",
-            str(self.project_dir / "data_new.xlsx"),
-        )[1]
-        ttk.Button(
-            self.source_frame,
-            text="Przeglądaj...",
-            command=lambda: self._pick_file(
-                self.xlsx_entry,
-                [("Excel files", "*.xlsx"), ("All files", "*.*")],
-            ),
-        ).pack(side=tk.LEFT, padx=4)
-
-        # Filters
-        filters_frame = ttk.LabelFrame(self, text="Filtry", padding=10)
-        filters_frame.pack(fill=tk.X, padx=10, pady=5)
-
-        # Years
-        years_row = ttk.Frame(filters_frame)
-        years_row.pack(fill=tk.X, pady=2)
-        ttk.Label(years_row, text="Lata:", width=18).pack(side=tk.LEFT)
-        self.years_var = tk.StringVar()
-        self.years_entry = ttk.Entry(years_row, textvariable=self.years_var, width=40)
-        self.years_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ToolTip(self.years_entry, "Np. 2024,2025 albo 2021-2025 albo 'all'")
-
-        # Category
-        cat_row = ttk.Frame(filters_frame)
-        cat_row.pack(fill=tk.X, pady=2)
-        ttk.Label(cat_row, text="Kategoria:", width=18).pack(side=tk.LEFT)
-        self.category_var = tk.StringVar()
-        self.category_combo = ttk.Combobox(cat_row, textvariable=self.category_var, width=20)
-        self.category_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        # Classes
-        class_row = ttk.Frame(filters_frame)
-        class_row.pack(fill=tk.X, pady=2)
-        ttk.Label(class_row, text="Klasy:", width=18).pack(side=tk.LEFT)
-        self.classes_var = tk.StringVar()
-        self.classes_entry = ttk.Entry(class_row, textvariable=self.classes_var, width=40)
-        self.classes_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ToolTip(self.classes_entry, "Np. B,A,S albo 'all' (puste = wszystkie)")
+        self._build_source_and_filters()
 
         # Output
         out_frame = ttk.LabelFrame(self, text="Wyjście", padding=10)
@@ -457,7 +410,7 @@ class ExportCSVTab(BaseTab):
 
     def _preview_csv(self, path: Path) -> None:
         try:
-            with path.open(encoding="utf-8") as handle:
+            with path.open(encoding="utf-8-sig") as handle:
                 lines = handle.readlines()[:50]
             self.preview_text.delete("1.0", tk.END)
             self.preview_text.insert("1.0", "".join(lines))
@@ -471,59 +424,14 @@ class ChartsTab(BaseTab):
     def __init__(self, parent: tk.Widget, project_dir: Path) -> None:
         super().__init__(parent, project_dir)
         self.available_years: list[int] = []
-        self.progress_rows: list[dict[str, str]] = []
+        self.progress_rows: list = []
         if not PLOT_AVAILABLE:
             ttk.Label(self, text="Moduł wykresów niedostępny.").pack(padx=20, pady=20)
             return
         self._build_widgets()
 
     def _build_widgets(self) -> None:
-        # XLSX path
-        self.source_frame = ttk.Frame(self)
-        self.source_frame.pack(fill=tk.X, padx=10, pady=2)
-        self.xlsx_entry = self.make_labeled_entry(
-            self.source_frame,
-            "Plik XLSX:",
-            str(self.project_dir / "data_new.xlsx"),
-        )[1]
-        ttk.Button(
-            self.source_frame,
-            text="Przeglądaj...",
-            command=lambda: self._pick_file(
-                self.xlsx_entry,
-                [("Excel files", "*.xlsx"), ("All files", "*.*")],
-            ),
-        ).pack(side=tk.LEFT, padx=4)
-
-        # Filters
-        filters_frame = ttk.LabelFrame(self, text="Filtry", padding=10)
-        filters_frame.pack(fill=tk.X, padx=10, pady=5)
-
-        # Years
-        years_row = ttk.Frame(filters_frame)
-        years_row.pack(fill=tk.X, pady=2)
-        ttk.Label(years_row, text="Lata:", width=18).pack(side=tk.LEFT)
-        self.years_var = tk.StringVar()
-        self.years_entry = ttk.Entry(years_row, textvariable=self.years_var, width=40)
-        self.years_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ToolTip(self.years_entry, "Np. 2024,2025 albo 2021-2025 albo 'all'")
-
-        # Category
-        cat_row = ttk.Frame(filters_frame)
-        cat_row.pack(fill=tk.X, pady=2)
-        ttk.Label(cat_row, text="Kategoria:", width=18).pack(side=tk.LEFT)
-        self.category_var = tk.StringVar()
-        self.category_combo = ttk.Combobox(cat_row, textvariable=self.category_var, width=20)
-        self.category_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        # Classes
-        class_row = ttk.Frame(filters_frame)
-        class_row.pack(fill=tk.X, pady=2)
-        ttk.Label(class_row, text="Klasy:", width=18).pack(side=tk.LEFT)
-        self.classes_var = tk.StringVar()
-        self.classes_entry = ttk.Entry(class_row, textvariable=self.classes_var, width=40)
-        self.classes_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ToolTip(self.classes_entry, "Np. B,A,S albo 'all' (puste = wszystkie)")
+        self._build_source_and_filters()
 
         # Buttons
         btn_frame = ttk.Frame(self)
@@ -617,25 +525,20 @@ class ChartsTab(BaseTab):
             self.show_error(str(exc))
 
     def _populate_pair_list(self, rows: list[dict[str, str]]) -> None:
-        pairs = unique_pairs(rows)
-        self.pair_catalog = pairs
-        self.pair_listbox.delete(0, tk.END)
-        for pair in pairs:
-            self.pair_listbox.insert(
-                tk.END,
-                f"{pair['para']} | występy: {pair['wystepy']}"
-            )
+        self.pair_catalog = unique_pairs(rows)
+        self._filter_pairs()
 
     def _filter_pairs(self, _event=None) -> None:
         if not hasattr(self, "pair_catalog"):
             return
         search_text = self.search_var.get().strip()
-        filtered = filter_pair_catalog(self.pair_catalog, search_text)
+        # Pozycje listy -> pary; wybór idzie po pair_id, bo nazwy par się powtarzają.
+        self.shown_pairs = filter_pair_catalog(self.pair_catalog, search_text)
         self.pair_listbox.delete(0, tk.END)
-        for pair in filtered:
+        for pair in self.shown_pairs:
             self.pair_listbox.insert(
                 tk.END,
-                f"{pair['para']} | występy: {pair['wystepy']}"
+                f"{pair['para']} [{pair['pair_id']}] | występy: {pair['wystepy']}"
             )
 
     def _draw_plot(self) -> None:
@@ -648,18 +551,15 @@ class ChartsTab(BaseTab):
             self.show_error("Wybierz przynajmniej jedną parę z listy.")
             return
 
-        selected_pairs = []
-        for idx in selected_indices:
-            item_text = self.pair_listbox.get(idx)
-            pair_name = item_text.split(" | ")[0]
-            selected_pairs.append(pair_name)
+        chosen = [self.shown_pairs[idx] for idx in selected_indices]
+        selected_pairs = [pair["para"] for pair in chosen]
 
         output_path = Path(self.output_entry.get()) if self.save_plot_var.get() else None
         try:
             pair_series = resolve_pair_series(
                 rows=self.progress_rows,
-                pair_names=selected_pairs,
-                pair_ids=[],
+                pair_names=[],
+                pair_ids=[pair["pair_id"] for pair in chosen],
                 dancer_1=None,
                 dancer_2=None,
             )
@@ -725,24 +625,5 @@ class RankingApp:
         self.notebook.add(self.export_tab, text="2. Export CSV")
         self.notebook.add(self.charts_tab, text="3. Charts")
 
-        # Status bar
-        self.status_bar = ttk.Label(
-            self.root, text="Gotowy", relief=tk.SUNKEN, anchor=tk.W
-        )
-        self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
-
     def mainloop(self) -> None:
         self.root.mainloop()
-
-    def quit(self) -> None:
-        self.root.quit()
-
-
-def main() -> None:
-    """Punkt wejścia GUI."""
-    app = RankingApp()
-    app.mainloop()
-
-
-if __name__ == "__main__":
-    main()

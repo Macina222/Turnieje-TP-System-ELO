@@ -13,6 +13,7 @@ Uruchamiaj z GUI (domyślnie) lub CLI (--cli / argumenty obliczeń).
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 from new_ranking_service import (
@@ -152,10 +153,16 @@ def main() -> None:
     4. w przeciwnym razie uruchom GUI.
     """
 
-    project_dir = Path(__file__).resolve().parent
-    parser = build_argument_parser()
-    args = parser.parse_args()
+    try:
+        _dispatch(build_argument_parser().parse_args(), Path(__file__).resolve().parent)
+    except (ValueError, FileNotFoundError) as exc:
+        # Błędy danych wejściowych: krótki komunikat zamiast tracebacku.
+        print(f"Błąd: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
 
+
+def _dispatch(args: argparse.Namespace, project_dir: Path) -> None:
+    """Uruchamia tryb wybrany argumentami (patrz ``main``)."""
     # --- CLI: export progress ---
     if args.export_progress:
         from app_cli import run_export_progress
